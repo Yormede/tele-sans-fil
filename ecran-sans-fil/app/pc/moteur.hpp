@@ -1,0 +1,150 @@
+// Moteur du PC : relie capture, encodeur, son et liaison. L'interface ne fait que lire status() et changer les réglages.
+#pragma once
+#include "ecran_virtuel.hpp"
+#include "son.hpp"
+#include "video.hpp"
+#include "../commun/messages.hpp"
+#include "../commun/udp.hpp"
+#include <memory>
+
+struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 180, offsetMs = 0; double simLoss = 0; };
+struct EngineStatus { bool running = false, connected = false; std::string text, error, encoder, gpu; int kbps = 0; double encodeMs = 0, mbps = 0; tvson::Report tv; uint64_t sent = 0, resent = 0, frames = 0; std::string pairError; int pairing = 0; };
+
+class Engine {
+public:
+    std::atomic<bool> simCut{false};   // essais : coupure du réseau simulée ici, sans toucher à la télé
+    ~Engine() { stop(); }
+
+    struct Found { std::string ip, name; bool pairing; };
+    static std::vector<Found> find(int ms, const std::vector<std::string>& hints = {}) {
+        std::vector<Found> v; tvson::Udp u; if (!u.open(0, true)) return v; const tvson::Bytes nn = tvson::rnd(8), q = tvson::PcLink::find(nn);
+        std::vector<std::string> to(hints); to.push_back("255.255.255.255"); for (auto& a : broadcasts()) to.push_back(a);
+        const int64_t t0 = nowUs(); int64_t again = 0; uint8_t b[256]; tvson::Peer p;
+        while (nowUs() - t0 < ms * 1000ll) {
+            if (nowUs() >= again) { again = nowUs() + 300000; for (auto& a : to) if (tvson::peerOf(a, tvson::kPort, p)) u.send(p, q.data(), q.size()); }
+            if (!u.wait(20)) continue;
+            const int n = u.receive(b, sizeof b, p); if (n < 11 || b[0] != 'T' || b[1] != tvson::kHere || memcmp(b + 2, nn.data(), 8) || !tvson::isLocal(p)) continue;
+            const std::string ip = tvson::ipOf(p); if (std::none_of(v.begin(), v.end(), [&](const Found& f) { return f.ip == ip; })) v.push_back({ip, tvson::clean(b + 11, size_t(n) - 11), b[10] != 0});
+        }
+        return v;
+    }
+
+    // ---- association ----
+    bool pairStart(const std::string& ip, const std::string& pcName, uint16_t port = tvson::kPort) { stop(); if (!connectTo(ip, port)) return false; { std::lock_guard<std::mutex> l(lm_); if (!link_.pair(pcName, tx())) return false; } startNet(); return true; }
+    bool pairCode(const std::string& c) { std::lock_guard<std::mutex> l(lm_); return link_.enterCode(c, tx()); }
+    tvson::PcLink::Pairing pairing() { std::lock_guard<std::mutex> l(lm_); return link_.pairing(); }
+    tvson::Key pairKey() { std::lock_guard<std::mutex> l(lm_); return link_.psk(); }
+    std::string expectedCodeForTests() { std::lock_guard<std::mutex> l(lm_); return link_.expectedCode(); }
+
+    // ---- diffusion ----
+    void start(const std::string& ip, const tvson::Key& psk, const Settings& s, uint16_t port = tvson::kPort) {
+        stop(); set_ = s; psk_ = psk; kbps_ = s.kbps; if (!connectTo(ip, port)) throw std::runtime_error("Adresse de la télé invalide");
+        { std::lock_guard<std::mutex> l(sm_); st_ = EngineStatus(); st_.running = true; st_.text = "Connexion à la télé…"; }
+        { std::lock_guard<std::mutex> l(lm_); link_.connect(psk_, tx()); }
+        streaming_ = true; startNet();
+        if (s.kind != Settings::Speaker) video_ = std::thread([this] { videoLoop(); });
+        else { std::lock_guard<std::mutex> l(cm_); cfg_ = base(); cfg_.gen = ++gen_; }
+        if (s.sound || s.kind == Settings::Speaker) sound_.start([this](const tvson::Block& b) { if (up_) say(tvson::audioMsg(b)); });
+    }
+    void live(int volume, int offsetMs) { std::lock_guard<std::mutex> l(cm_); set_.volume = volume; set_.offsetMs = offsetMs; if (cfg_.gen) { cfg_.volume = uint16_t(volume); cfg_.offsetMs = int16_t(offsetMs); cfg_.gen = ++gen_; } }
+    void stop() {
+        if (up_) for (int i = 0; i < 3; ++i) say(tvson::Bytes{tvson::kBye});
+        streaming_ = false; sound_.stop(); if (video_.joinable()) video_.join();
+        run_ = false; if (net_.joinable()) net_.join();
+        udp_.close(); up_ = false; std::lock_guard<std::mutex> l(cm_); cfg_ = tvson::StreamConfig(); std::lock_guard<std::mutex> k(sm_); st_.running = st_.connected = false;
+    }
+    EngineStatus status() { std::lock_guard<std::mutex> l(sm_); return st_; }
+
+private:
+    static std::vector<std::string> broadcasts() {
+        std::vector<std::string> v; SOCKET s = socket(AF_INET, SOCK_DGRAM, 0); INTERFACE_INFO i[32]; DWORD n = 0;
+        if (WSAIoctl(s, _IOR('t', 127, u_long), nullptr, 0, i, sizeof i, &n, nullptr, nullptr) == 0) for (DWORD k = 0; k < n / sizeof i[0]; ++k) { tvson::Peer p; p.a = i[k].iiAddress.AddressIn; if (!(i[k].iiFlags & IFF_UP) || !tvson::isLocal(p) || (i[k].iiFlags & IFF_LOOPBACK)) continue; p.a.sin_addr.s_addr |= ~i[k].iiNetmask.AddressIn.sin_addr.s_addr; v.push_back(tvson::ipOf(p)); }
+        closesocket(s); return v;
+    }
+    bool connectTo(const std::string& ip, uint16_t port) { return tvson::peerOf(ip, port, tv_) && tvson::isLocal(tv_) && udp_.open(0); }
+    tvson::Secure::Send tx() { return [this](const uint8_t* d, size_t n) { if (simCut || (set_.simLoss > 0 && double(rand()) / RAND_MAX < set_.simLoss)) return; udp_.send(tv_, d, n); }; }
+    void say(const tvson::Bytes& b) { std::lock_guard<std::mutex> l(lm_); link_.sec.send(b, tx()); }
+    void startNet() { run_ = true; net_ = std::thread([this] { netLoop(); }); }
+    tvson::StreamConfig base() { tvson::StreamConfig c; c.video = set_.kind != Settings::Speaker; c.audio = set_.sound || !c.video; c.locked = set_.locked; c.fps = uint16_t(set_.fps); c.volume = uint16_t(set_.volume); c.reserveMs = uint16_t(set_.reserveMs); c.offsetMs = int16_t(set_.offsetMs); return c; }
+
+    void netLoop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); uint8_t b[2048]; tvson::Peer p; tvson::Bytes plain; int64_t retry = 0, cfgAt = 0, reconnect = 0;
+        while (run_) {
+            if (udp_.wait(5)) for (int i = 0; i < 64; ++i) {
+                const int n = udp_.receive(b, sizeof b, p); if (n <= 0) break;
+                if (!simCut && p == tv_) { bool m; { std::lock_guard<std::mutex> l(lm_); m = link_.receive(b, size_t(n), nowUs(), plain, tx()); } if (m) message(plain); }
+                if (!udp_.wait(0)) break;
+            }
+            const int64_t t = nowUs(); bool up; { std::lock_guard<std::mutex> l(lm_);
+                if (t - retry > 250000) { retry = t; link_.retry(tx()); if (link_.sec.up() && !heard_) link_.repeatAuth(tx()); }
+                if (streaming_ && link_.sec.up() && t - link_.sec.lastRxUs() > 2500000 && t - reconnect > 2500000) { reconnect = t; heard_ = false; link_.connect(psk_, tx()); }
+                up = link_.sec.up() && heard_; }
+            if (up && !up_) { keyWanted_ = true; tvGen_ = 0; cfgAt = 0; lastNack_ = lastSent_ = 0; }
+            if (up != up_) { up_ = up; std::lock_guard<std::mutex> l(sm_); st_.connected = up; st_.text = up ? "Connecté" : "Connexion perdue, nouvel essai…"; }
+            if (up) { std::lock_guard<std::mutex> l(cm_); if (cfg_.gen && tvGen_ != cfg_.gen && t - cfgAt > 100000) { cfgAt = t; say(tvson::encode(cfg_)); } }
+        }
+    }
+    void message(const tvson::Bytes& p) {
+        if (p.empty()) return;
+        heard_ = true; tvson::Reader r{p.data() + 1, p.size() - 1};
+        if (p[0] == tvson::kPing) { const int64_t t1 = nowUs(), t0 = r.get<int64_t>(); if (r.ok) { tvson::Bytes b{tvson::kPong}; tvson::put(b, t0); tvson::put(b, t1); tvson::put(b, nowUs()); say(b); } }
+        else if (p[0] == tvson::kNack) { std::lock_guard<std::mutex> l(lm_); while (r.n >= 4) link_.sec.resend(r.get<uint32_t>(), tx()); }
+        else if (p[0] == tvson::kKeyRequest) keyWanted_ = true;
+        else if (p[0] == tvson::kReport) { tvson::Report x; if (tvson::decode(r, x)) { tvGen_ = x.gen; adapt(x); } }
+        else if (p[0] == tvson::kByeTv) { std::lock_guard<std::mutex> l(sm_); st_.error = "Arrêté depuis la télé"; byTv = true; }
+    }
+    void adapt(const tvson::Report& x) {
+        uint64_t sent, resent; { std::lock_guard<std::mutex> l(lm_); sent = link_.sec.stats().sent; resent = link_.sec.stats().resent; }
+        const double loss = sent > lastSent_ ? double(resent - lastNack_) / double(sent - lastSent_ + 1) : 0; lastSent_ = sent; lastNack_ = resent;
+        const bool bad = loss > 0.03 || x.rtt > 600; bad_ = bad ? bad_ + 1 : 0; const int64_t t = nowUs(); int k = kbps_;
+        if (bad_ >= 2 && t - lastDrop_ > 1000000) { k = std::max(6000, k * 3 / 4); lastDrop_ = t; bad_ = 0; } else if (!bad && t - lastDrop_ > 5000000 && t - lastRise_ > 1000000 && k < set_.kbps) { k = std::min(set_.kbps, k * 27 / 25); lastRise_ = t; }
+        kbps_ = k; std::lock_guard<std::mutex> l(sm_); st_.tv = x; st_.kbps = k; st_.sent = sent; st_.resent = resent;
+    }
+    void fail(const std::string& e) { std::lock_guard<std::mutex> l(sm_); st_.error = e; }
+
+    void videoLoop() {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); timeBeginPeriod(1);
+        { VirtualDisplay vd; try {
+            if (set_.kind == Settings::Extend) vd.open(set_.w, set_.h, 60);
+            while (streaming_) { try { session(vd.device()); } catch (const std::exception& e) { fail(e.what()); } for (int i = 0; i < 30 && streaming_; ++i) Sleep(10); }   // verrouillage, changement de mode, UAC : on reprend
+        } catch (const std::exception& e) { fail(e.what()); } }
+        timeEndPeriod(1); CoUninitialize();
+    }
+    void session(std::wstring dev) {
+        if (dev.empty()) for (auto& s : screens()) if (s.primary) dev = s.device;
+        Capture cap; cap.open(dev); Encoder enc; std::atomic<uint32_t> lastOut{UINT32_MAX}; int64_t encSum = 0, bytes = 0, n = 0, statAt = nowUs();
+        int w = set_.w, h = set_.h; if (set_.kind == Settings::Mirror && cap.h < h) { h = cap.h & ~1; w = (h * 16 / 9) & ~1; }
+        std::mutex om;
+        enc.open(cap, w, h, set_.fps, kbps_, [&](const Encoded& e) {
+            const uint32_t id = frameId_++; const int64_t t = nowUs(); int k = 0; const int64_t t0 = t;
+            if (up_) tvson::splitVideo(id, e.captureUs, e.key, e.data, e.size, [&](const tvson::Bytes& b) { say(b); if (++k % 16 == 0) while (nowUs() - t0 < k * 1400ll * 8 / 500) YieldProcessor(); });   // étalé à 500 Mbit/s
+            lastOut = id; std::lock_guard<std::mutex> l(om); encSum += t - e.startUs; bytes += int64_t(e.size); ++n;
+        });
+        { std::lock_guard<std::mutex> l(cm_); cfg_ = base(); cfg_.codec = enc.hevc ? 0 : 1; cfg_.w = uint16_t(enc.w); cfg_.h = uint16_t(enc.h); cfg_.gen = ++gen_; }
+        { std::lock_guard<std::mutex> l(sm_); st_.encoder = enc.name + (enc.hevc ? " (HEVC)" : " (H.264)"); st_.gpu = cap.gpu; st_.error.clear(); }
+        keyWanted_ = true; const int64_t period = 1000000 / set_.fps; int64_t due = nowUs(), stamp = 0, markAt = 0; int refine = 0, rate = kbps_; bool pending = false, any = false;
+        while (streaming_) {
+            int64_t t = nowUs(), c = 0; const UINT ms = UINT(std::max<int64_t>(0, std::min<int64_t>(period, pending ? due - t : period)) / 1000);
+            const auto g = cap.next(ms, c); if (g == Capture::Got::Lost || enc.failed()) break;
+            if (g == Capture::Got::New) { pending = any = true; stamp = c; refine = 12; }
+            t = nowUs(); if (!any || !up_) continue;
+            if (rate != kbps_) { rate = kbps_; enc.bitrate(rate); }
+            const bool key = keyWanted_ && t - lastKey_ > 250000;
+            if (t < due) { if (pending && due - t < 1500) while (nowUs() < due) YieldProcessor(); else continue; }
+            if (pending || key || refine > 0) {   // une image immobile est renvoyée quelques fois pour s'affiner
+                if (key) { keyWanted_ = false; lastKey_ = t; }
+                if (!pending) { --refine; stamp = t; }
+                if (enc.encode(stamp, key, int(period / 1000))) pending = false; else if (key) keyWanted_ = true;
+                due = std::max(due + period, nowUs() - period / 2);
+            } else if (t - markAt > 15000 && lastOut != UINT32_MAX && enc.idle()) { markAt = t; say(tvson::videoMark(lastOut, t - 1000)); }
+            if (t - statAt > 1000000) { std::lock_guard<std::mutex> l(om); std::lock_guard<std::mutex> k(sm_); st_.encodeMs = n ? double(encSum) / double(n) / 1000 : 0; st_.mbps = double(bytes) * 8 / double(t - statAt); st_.frames += uint64_t(n); encSum = bytes = n = 0; statAt = t; }
+        }
+        enc.close();
+    }
+
+public:
+    std::atomic<bool> byTv{false};
+private:
+    Settings set_; tvson::Udp udp_; tvson::Peer tv_; tvson::PcLink link_; tvson::Key psk_{}; std::mutex lm_, sm_, cm_; EngineStatus st_; tvson::StreamConfig cfg_; SoundCapture sound_; std::thread net_, video_;
+    std::atomic<bool> run_{false}, streaming_{false}, up_{false}, keyWanted_{false}, heard_{false}; std::atomic<int> kbps_{0}; std::atomic<uint32_t> tvGen_{0}, frameId_{0}; uint32_t gen_ = 0; uint64_t lastSent_ = 0, lastNack_ = 0; int bad_ = 0; int64_t lastDrop_ = 0, lastRise_ = 0, lastKey_ = 0;
+};

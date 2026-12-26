@@ -129,8 +129,9 @@ public:
         if (state_ == State::Playing) {
             const bool stuck = overdueBy(nowUs) > c_.decodeStallUs;
             const int64_t r = reserve(positionUs(nowUs));
-            if (stuck || r < c_.lowWaterUs) { if (stuck) ++k_.decodeStalls; pause(nowUs, s); }
-            else adjust(r, nowUs, s);
+            // Tant que le départ n'a pas eu lieu, la réserve se remplit encore.
+            if (stuck || (nowUs >= anchorLocal_ && r < c_.lowWaterUs)) { if (stuck) ++k_.decodeStalls; pause(nowUs, s); }
+            else if (nowUs >= anchorLocal_) adjust(r, nowUs, s);
         }
         finish(nowUs, s);
         program(nowUs, s);
@@ -192,15 +193,17 @@ private:
     }
     void tryStart(int64_t nowUs, Step& s) {
         const int64_t r = reserve(frozen_);
-        if (r < c_.targetUs) return;
-        if (r > c_.maxUs) skipTo(frozen_ + r - c_.targetUs, nowUs, s);
         // Le départ attend au besoin que la première image ait le temps d'être décodée.
-        const int64_t need = c_.decodeLeadUs + c_.periodUs;
+        // La réserve grossit pendant cette attente : on en tient compte pour ne pas ajouter de retard.
+        const int64_t need = c_.decodeLeadUs + c_.periodUs, wait = startLatency_ > need ? startLatency_ : need;
+        const int64_t enough = c_.targetUs > wait ? c_.targetUs - wait : 0;
+        if (r < enough || r <= 0) return;
+        if (r > c_.maxUs) skipTo(frozen_ + r - enough, nowUs, s);
         anchorPts_ = frozen_;
-        anchorLocal_ = nowUs + (startLatency_ > need ? startLatency_ : need);
+        anchorLocal_ = nowUs + wait;
         frozen_ = INT64_MAX;
         speed_ = 1.0;
-        filtered_ = double(reserve(anchorPts_));
+        filtered_ = double(reserve(anchorPts_) + wait);
         learned_ = false;
         armed_ = true;
         state_ = State::Playing;

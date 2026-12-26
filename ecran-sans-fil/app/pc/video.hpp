@@ -1,0 +1,253 @@
+// Capture d'un écran (avec le pointeur), conversion NV12 et encodage matériel basse latence.
+// Media Foundation expose l'encodeur de chaque marque (NVENC, AMF, Quick Sync) par la même interface.
+#pragma once
+#include "com.hpp"
+#include <d3d11_4.h>
+#include <d3dcompiler.h>
+#include <dxgi1_6.h>
+#include <codecapi.h>
+#include <icodecapi.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mftransform.h>
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <vector>
+#pragma comment(lib, "d3d11")
+#pragma comment(lib, "dxgi")
+#pragma comment(lib, "d3dcompiler")
+#pragma comment(lib, "mfplat")
+#pragma comment(lib, "mf")
+#pragma comment(lib, "mfuuid")
+#pragma comment(lib, "ole32")
+#pragma comment(lib, "oleaut32")
+
+struct Screen { std::wstring device; std::string gpu; int w = 0, h = 0; bool primary = false; };
+inline std::vector<Screen> screens() {
+    std::vector<Screen> v; ComPtr<IDXGIFactory1> f; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return v;
+    ComPtr<IDXGIAdapter1> a; for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; ++i) {
+        DXGI_ADAPTER_DESC1 ad; a->GetDesc1(&ad); ComPtr<IDXGIOutput> o;
+        for (UINT j = 0; a->EnumOutputs(j, &o) == S_OK; ++j) {
+            DXGI_OUTPUT_DESC d; o->GetDesc(&d); if (!d.AttachedToDesktop) continue;
+            const RECT& r = d.DesktopCoordinates; v.push_back({d.DeviceName, utf8(ad.Description), int(r.right - r.left), int(r.bottom - r.top), r.left == 0 && r.top == 0});
+        }
+    }
+    return v;
+}
+
+class Capture {
+public:
+    enum class Got { New, Same, Lost };
+    ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; LUID luid{}; std::string gpu; int w = 0, h = 0;
+    ID3D11Texture2D* image() const { return comp_.Get(); }
+
+    void open(const std::wstring& device) {
+        close();
+        ComPtr<IDXGIFactory1> f; hr(CreateDXGIFactory1(IID_PPV_ARGS(&f)), "DXGI");
+        ComPtr<IDXGIAdapter1> a; ComPtr<IDXGIOutput> o; ComPtr<IDXGIAdapter1> hitA; ComPtr<IDXGIOutput1> hitO;
+        for (UINT i = 0; !hitO && f->EnumAdapters1(i, &a) == S_OK; ++i) for (UINT j = 0; !hitO && a->EnumOutputs(j, &o) == S_OK; ++j) { DXGI_OUTPUT_DESC d; o->GetDesc(&d); if (device == d.DeviceName) { hitA = a; hr(o.As(&hitO), "sortie"); } }
+        if (!hitO) throw std::runtime_error("Écran introuvable");
+        DXGI_ADAPTER_DESC1 ad; hitA->GetDesc1(&ad); luid = ad.AdapterLuid; gpu = utf8(ad.Description);
+        hr(D3D11CreateDevice(hitA.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx), "Direct3D 11");
+        ComPtr<ID3D11Multithread> mt; if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
+        hr(hitO->DuplicateOutput(dev.Get(), &dup_), "Capture de l'écran refusée par Windows");
+        DXGI_OUTDUPL_DESC d; dup_->GetDesc(&d); w = int(d.ModeDesc.Width); h = int(d.ModeDesc.Height);
+        D3D11_TEXTURE2D_DESC t{}; t.Width = UINT(w); t.Height = UINT(h); t.MipLevels = t.ArraySize = 1; t.Format = DXGI_FORMAT_B8G8R8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        hr(dev->CreateTexture2D(&t, nullptr, &base_), "texture"); hr(dev->CreateTexture2D(&t, nullptr, &comp_), "texture"); hr(dev->CreateRenderTargetView(comp_.Get(), nullptr, &rtv_), "cible");
+        shaders(); have_ = false; visible_ = false;
+    }
+    void close() { dup_.Reset(); base_.Reset(); comp_.Reset(); rtv_.Reset(); cur_[0].Reset(); cur_[1].Reset(); ctx.Reset(); dev.Reset(); }
+
+    // Attend un changement, au plus waitMs. captureUs : heure où Windows a présenté l'image.
+    Got next(UINT waitMs, int64_t& captureUs) {
+        DXGI_OUTDUPL_FRAME_INFO fi{}; ComPtr<IDXGIResource> r;
+        const HRESULT x = dup_->AcquireNextFrame(waitMs, &fi, &r);
+        if (x == DXGI_ERROR_WAIT_TIMEOUT) return Got::Same;
+        if (FAILED(x)) return Got::Lost;
+        bool changed = false; captureUs = nowUs();
+        if (fi.LastPresentTime.QuadPart || !have_) {
+            ComPtr<ID3D11Texture2D> t; if (SUCCEEDED(r.As(&t))) { ctx->CopyResource(base_.Get(), t.Get()); have_ = changed = true; }
+            if (fi.LastPresentTime.QuadPart) captureUs = qpcToUs(fi.LastPresentTime.QuadPart);
+        }
+        if (fi.LastMouseUpdateTime.QuadPart) {
+            if (fi.PointerShapeBufferSize) shape(fi.PointerShapeBufferSize);
+            const bool v = fi.PointerPosition.Visible != 0;
+            if (v != visible_ || (v && (fi.PointerPosition.Position.x != pos_.x || fi.PointerPosition.Position.y != pos_.y || fi.PointerShapeBufferSize))) { changed = true; if (!fi.LastPresentTime.QuadPart) captureUs = qpcToUs(fi.LastMouseUpdateTime.QuadPart); }
+            visible_ = v; if (v) pos_ = fi.PointerPosition.Position;
+        }
+        dup_->ReleaseFrame();
+        if (!changed || !have_) return Got::Same;
+        ctx->CopyResource(comp_.Get(), base_.Get());
+        if (visible_) pointer();
+        return Got::New;
+    }
+
+private:
+    void shaders() {
+        static const char* s = "Texture2D t:register(t0);SamplerState s:register(s0);struct V{float4 p:SV_Position;float2 u:TEXCOORD;};"
+            "V vs(uint i:SV_VertexID){V o;o.u=float2((i<<1)&2,i&2);o.p=float4(o.u*float2(2,-2)+float2(-1,1),0,1);return o;}float4 ps(V v):SV_Target{return t.Sample(s,v.u);}";
+        ComPtr<ID3DBlob> a, b; hr(D3DCompile(s, strlen(s), nullptr, nullptr, nullptr, "vs", "vs_4_0", 0, 0, &a, nullptr), "vs"); hr(D3DCompile(s, strlen(s), nullptr, nullptr, nullptr, "ps", "ps_4_0", 0, 0, &b, nullptr), "ps");
+        hr(dev->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &vs_), "vs"); hr(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &ps_), "ps");
+        D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX; hr(dev->CreateSamplerState(&sd, &sam_), "sampler");
+        D3D11_BLEND_DESC bd{}; auto& t = bd.RenderTarget[0]; t.BlendEnable = TRUE; t.BlendOp = t.BlendOpAlpha = D3D11_BLEND_OP_ADD; t.SrcBlendAlpha = D3D11_BLEND_ZERO; t.DestBlendAlpha = D3D11_BLEND_ONE; t.RenderTargetWriteMask = 7;
+        t.SrcBlend = D3D11_BLEND_SRC_ALPHA; t.DestBlend = D3D11_BLEND_INV_SRC_ALPHA; hr(dev->CreateBlendState(&bd, &mix_[0]), "blend");
+        t.SrcBlend = D3D11_BLEND_INV_DEST_COLOR; t.DestBlend = D3D11_BLEND_INV_SRC_COLOR; hr(dev->CreateBlendState(&bd, &mix_[1]), "blend");   // pixels qui inversent le fond
+    }
+    void shape(UINT n) {
+        std::vector<uint8_t> b(n); DXGI_OUTDUPL_POINTER_SHAPE_INFO si{}; UINT need = 0; if (FAILED(dup_->GetFramePointerShape(n, b.data(), &need, &si))) return;
+        const bool mono = si.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME; const UINT cw = si.Width, ch = mono ? si.Height / 2 : si.Height; if (!cw || !ch) return;
+        std::vector<uint32_t> over(size_t(cw) * ch), inv(size_t(cw) * ch); bool anyInv = false;
+        for (UINT y = 0; y < ch; ++y) for (UINT x = 0; x < cw; ++x) {
+            uint32_t &o = over[size_t(y) * cw + x], &i = inv[size_t(y) * cw + x];
+            if (mono) { const uint8_t m = uint8_t(0x80 >> (x & 7)); const bool a = b[y * si.Pitch + x / 8] & m, xr = b[(y + ch) * si.Pitch + x / 8] & m; if (!a) o = xr ? 0xffffffff : 0xff000000; else if (xr) { i = 0xffffffff; anyInv = true; } }
+            else { const uint32_t c = *reinterpret_cast<uint32_t*>(&b[y * si.Pitch + x * 4]); if (si.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR) o = c; else if (!(c >> 24)) o = c | 0xff000000; else if (c & 0xffffff) { i = c; anyInv = true; } }
+        }
+        for (int k = 0; k < 2; ++k) {
+            cur_[k].Reset(); if (k && !anyInv) break;
+            D3D11_TEXTURE2D_DESC t{}; t.Width = cw; t.Height = ch; t.MipLevels = t.ArraySize = 1; t.Format = DXGI_FORMAT_B8G8R8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA d{k ? inv.data() : over.data(), cw * 4, 0}; ComPtr<ID3D11Texture2D> x; if (SUCCEEDED(dev->CreateTexture2D(&t, &d, &x))) dev->CreateShaderResourceView(x.Get(), nullptr, &cur_[k]);
+        }
+        cw_ = cw; ch_ = ch;
+    }
+    void pointer() {
+        ID3D11RenderTargetView* rt = rtv_.Get(); ctx->OMSetRenderTargets(1, &rt, nullptr); D3D11_VIEWPORT vp{float(pos_.x), float(pos_.y), float(cw_), float(ch_), 0, 1}; ctx->RSSetViewports(1, &vp);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ctx->IASetInputLayout(nullptr); ctx->VSSetShader(vs_.Get(), nullptr, 0); ctx->PSSetShader(ps_.Get(), nullptr, 0); ID3D11SamplerState* s = sam_.Get(); ctx->PSSetSamplers(0, 1, &s);
+        for (int k = 0; k < 2; ++k) if (cur_[k]) { ID3D11ShaderResourceView* v = cur_[k].Get(); ctx->PSSetShaderResources(0, 1, &v); ctx->OMSetBlendState(mix_[k].Get(), nullptr, ~0u); ctx->Draw(3, 0); }
+        rt = nullptr; ctx->OMSetRenderTargets(1, &rt, nullptr);
+    }
+    ComPtr<IDXGIOutputDuplication> dup_; ComPtr<ID3D11Texture2D> base_, comp_; ComPtr<ID3D11RenderTargetView> rtv_; ComPtr<ID3D11ShaderResourceView> cur_[2]; ComPtr<ID3D11BlendState> mix_[2];
+    ComPtr<ID3D11VertexShader> vs_; ComPtr<ID3D11PixelShader> ps_; ComPtr<ID3D11SamplerState> sam_; POINT pos_{}; UINT cw_ = 0, ch_ = 0; bool visible_ = false, have_ = false;
+};
+
+struct Encoded { const uint8_t* data; size_t size; int64_t captureUs, startUs; bool key; };
+class Encoder {
+public:
+    using Out = std::function<void(const Encoded&)>;
+    bool hevc = true, hardware = true; std::string name; int w = 0, h = 0;
+    ~Encoder() { close(); }
+
+    void open(Capture& c, int width, int height, int fps, int kbps, Out out) {
+        close(); out_ = std::move(out); ctx_ = c.ctx; dev_ = c.dev; fps_ = fps;
+        std::string why;
+        for (int k = 0; k < 3; ++k) {
+            hevc = k == 0; hardware = k < 2; w = width & ~1; h = height & ~1;
+            if (!hardware && h > 1080) { w = (w * 1080 / h) & ~1; h = 1080; }      // l'encodeur logiciel ne suit pas en 4K
+            try { if (start(c, kbps)) return; } catch (const std::exception& e) { why = e.what(); }
+            close();
+        }
+        throw std::runtime_error("Aucun encodeur vidéo utilisable. " + why);
+    }
+    void close() {
+        stop_ = true; { std::lock_guard<std::mutex> l(m_); } cv_.notify_all();
+        if (mft_) mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        if (act_) act_->ShutdownObject();
+        if (events_.joinable()) events_.join();
+        gen_.Reset(); api_.Reset(); mft_.Reset(); act_.Reset(); mgr_.Reset(); vp_.Reset(); en_.Reset(); vctx_.Reset(); vdev_.Reset(); in_.Reset(); stage_.Reset();
+        for (auto& t : ring_) t = Slot(); need_ = 0; started_.clear(); header_.clear(); stop_ = false; failed_ = false;
+    }
+    bool failed() const { return failed_; }
+    bool idle() { std::lock_guard<std::mutex> l(m_); return started_.empty(); }   // rien en cours d'encodage
+    void bitrate(int kbps) { set(CODECAPI_AVEncCommonMeanBitRate, uint32_t(kbps) * 1000u); set(CODECAPI_AVEncCommonBufferSize, uint32_t(kbps) * 1000u / uint32_t(fps_) * 3 / 2); }
+
+    // false : encodeur encore occupé, l'image est sautée.
+    bool encode(int64_t captureUs, bool key, int waitMs) {
+        if (hardware) { std::unique_lock<std::mutex> l(m_); if (!cv_.wait_for(l, std::chrono::milliseconds(waitMs), [&] { return need_ > 0 || stop_ || failed_; }) || need_ <= 0) return false; --need_; }
+        const int64_t t0 = nowUs(); Slot& s = ring_[next_++ % kRing];
+        D3D11_VIDEO_PROCESSOR_STREAM st{}; st.Enable = TRUE; st.pInputSurface = in_.Get();
+        hr(vctx_->VideoProcessorBlt(vp_.Get(), s.view.Get(), 0, 1, &st), "conversion NV12");
+        ComPtr<IMFMediaBuffer> b; ComPtr<IMFSample> smp;
+        if (hardware) { hr(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), s.tex.Get(), 0, FALSE, &b), "tampon"); ComPtr<IMF2DBuffer> d2; DWORD n = 0; if (SUCCEEDED(b.As(&d2))) d2->GetContiguousLength(&n); b->SetCurrentLength(n); }
+        else {
+            ctx_->CopyResource(stage_.Get(), s.tex.Get()); D3D11_MAPPED_SUBRESOURCE m; hr(ctx_->Map(stage_.Get(), 0, D3D11_MAP_READ, 0, &m), "lecture");
+            const DWORD n = DWORD(w * h * 3 / 2); hr(MFCreateMemoryBuffer(n, &b), "tampon"); BYTE* p; b->Lock(&p, nullptr, nullptr);
+            for (int y = 0; y < h * 3 / 2; ++y) memcpy(p + size_t(y) * w, static_cast<uint8_t*>(m.pData) + size_t(y) * m.RowPitch, size_t(w));
+            b->Unlock(); b->SetCurrentLength(n); ctx_->Unmap(stage_.Get(), 0);
+        }
+        hr(MFCreateSample(&smp), "échantillon"); smp->AddBuffer(b.Get());
+        const int64_t t = ++stamp_ * 10000000 / fps_; smp->SetSampleTime(t); smp->SetSampleDuration(10000000 / fps_);   // heure fictive régulière, la vraie est gardée à part
+        { std::lock_guard<std::mutex> l(m_); started_[t] = {captureUs, t0}; if (started_.size() > 64) started_.erase(started_.begin()); }
+        if (key) set(CODECAPI_AVEncVideoForceKeyFrame, 1u);
+        hr(mft_->ProcessInput(0, smp.Get(), 0), "encodage");
+        if (!hardware) while (pull()) {}
+        return true;
+    }
+
+private:
+    static constexpr int kRing = 8;
+    struct Slot { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11VideoProcessorOutputView> view; };
+    bool set(const GUID& g, uint32_t v) { if (!api_) return false; VARIANT x; VariantInit(&x); x.vt = VT_UI4; x.ulVal = v; return SUCCEEDED(api_->SetValue(&g, &x)); }
+    bool set(const GUID& g, bool v) { if (!api_) return false; VARIANT x; VariantInit(&x); x.vt = VT_BOOL; x.boolVal = v ? VARIANT_TRUE : VARIANT_FALSE; return SUCCEEDED(api_->SetValue(&g, &x)); }
+
+    bool start(Capture& c, int kbps) {
+        const GUID sub = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264; MFT_REGISTER_TYPE_INFO oi{MFMediaType_Video, sub};
+        ComPtr<IMFAttributes> at; hr(MFCreateAttributes(&at, 1), "attributs"); if (hardware) at->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&c.luid), sizeof c.luid);
+        IMFActivate** list = nullptr; UINT32 n = 0; hr(MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, (hardware ? MFT_ENUM_FLAG_HARDWARE : MFT_ENUM_FLAG_SYNCMFT) | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &oi, hardware ? at.Get() : nullptr, &list, &n), "liste des encodeurs");
+        if (n) act_ = list[0];
+        for (UINT32 i = 0; i < n; ++i) list[i]->Release();
+        CoTaskMemFree(list); if (!n) return false;
+        wchar_t* fn = nullptr; UINT32 fl = 0; if (SUCCEEDED(act_->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &fn, &fl))) { name = utf8(fn); CoTaskMemFree(fn); }
+        hr(act_->ActivateObject(IID_PPV_ARGS(&mft_)), "activation de l'encodeur"); mft_.As(&api_);
+        ComPtr<IMFAttributes> ma;
+        if (hardware) {
+            hr(mft_->GetAttributes(&ma), "attributs"); ma->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE); ma->SetUINT32(MF_LOW_LATENCY, TRUE);
+            UINT tok = 0; hr(MFCreateDXGIDeviceManager(&tok, &mgr_), "gestionnaire D3D"); hr(mgr_->ResetDevice(dev_.Get(), tok), "gestionnaire D3D"); hr(mft_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, ULONG_PTR(mgr_.Get())), "liaison D3D");
+        }
+        set(CODECAPI_AVEncCommonRateControlMode, uint32_t(eAVEncCommonRateControlMode_CBR)); set(CODECAPI_AVLowLatencyMode, true); set(CODECAPI_AVEncMPVDefaultBPictureCount, 0u); set(CODECAPI_AVEncMPVGOPSize, 0x7fffffffu >> 8); set(CODECAPI_AVEncCommonQualityVsSpeed, 33u); bitrate(kbps);
+        auto type = [&](const GUID& s) { ComPtr<IMFMediaType> t; hr(MFCreateMediaType(&t), "type"); t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); t->SetGUID(MF_MT_SUBTYPE, s); MFSetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, UINT32(w), UINT32(h)); MFSetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, UINT32(fps_), 1); MFSetAttributeRatio(t.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1); t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+            t->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235); t->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709); t->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709); t->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709); return t; };
+        auto ot = type(sub); ot->SetUINT32(MF_MT_AVG_BITRATE, UINT32(kbps) * 1000); if (!hevc) ot->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High); else ot->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
+        hr(mft_->SetOutputType(0, ot.Get(), 0), "format de sortie refusé"); auto it = type(MFVideoFormat_NV12); it->SetUINT32(MF_MT_DEFAULT_STRIDE, UINT32(w)); hr(mft_->SetInputType(0, it.Get(), 0), "format d'entrée refusé");
+        set(CODECAPI_AVLowLatencyMode, true); bitrate(kbps);
+        converter(c);
+        ComPtr<IMFMediaType> cur; UINT8* sh = nullptr; UINT32 sn = 0; if (SUCCEEDED(mft_->GetOutputCurrentType(0, &cur)) && SUCCEEDED(cur->GetAllocatedBlob(MF_MT_MPEG_SEQUENCE_HEADER, &sh, &sn))) { header_.assign(sh, sh + sn); CoTaskMemFree(sh); }
+        if (hardware) hr(mft_.As(&gen_), "événements");
+        hr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "démarrage"); hr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "démarrage");
+        if (hardware) events_ = std::thread([this] { loop(); });
+        return true;
+    }
+    void converter(Capture& c) {
+        hr(dev_.As(&vdev_), "vidéo D3D"); hr(ctx_.As(&vctx_), "vidéo D3D"); D3D11_VIDEO_PROCESSOR_CONTENT_DESC d{}; d.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE; d.InputWidth = UINT(c.w); d.InputHeight = UINT(c.h); d.OutputWidth = UINT(w); d.OutputHeight = UINT(h); d.InputFrameRate = d.OutputFrameRate = {UINT(fps_), 1}; d.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
+        hr(vdev_->CreateVideoProcessorEnumerator(&d, &en_), "conversion"); hr(vdev_->CreateVideoProcessor(en_.Get(), 0, &vp_), "conversion");
+        ComPtr<ID3D11VideoContext1> v1; if (SUCCEEDED(vctx_.As(&v1))) { v1->VideoProcessorSetStreamColorSpace1(vp_.Get(), 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709); v1->VideoProcessorSetOutputColorSpace1(vp_.Get(), DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709); }
+        vctx_->VideoProcessorSetStreamAutoProcessingMode(vp_.Get(), 0, FALSE);
+        // Garder les proportions : bandes noires si l'écran n'est pas en 16:9.
+        const double k = std::min(double(w) / c.w, double(h) / c.h); const LONG dw = LONG(c.w * k) & ~1, dh = LONG(c.h * k) & ~1; RECT r{(w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2}; vctx_->VideoProcessorSetStreamDestRect(vp_.Get(), 0, TRUE, &r);
+        D3D11_VIDEO_COLOR bl{}; bl.YCbCr = {16 / 255.f, .5f, .5f, 1}; vctx_->VideoProcessorSetOutputBackgroundColor(vp_.Get(), TRUE, &bl);
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{}; iv.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D; hr(vdev_->CreateVideoProcessorInputView(c.image(), en_.Get(), &iv, &in_), "vue d'entrée");
+        D3D11_TEXTURE2D_DESC t{}; t.Width = UINT(w); t.Height = UINT(h); t.MipLevels = t.ArraySize = 1; t.Format = DXGI_FORMAT_NV12; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_RENDER_TARGET | (hardware ? D3D11_BIND_VIDEO_ENCODER : 0);
+        for (auto& s : ring_) { if (FAILED(dev_->CreateTexture2D(&t, nullptr, &s.tex))) { t.BindFlags = D3D11_BIND_RENDER_TARGET; hr(dev_->CreateTexture2D(&t, nullptr, &s.tex), "texture NV12"); } D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{}; ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D; hr(vdev_->CreateVideoProcessorOutputView(s.tex.Get(), en_.Get(), &ov, &s.view), "vue de sortie"); }
+        if (!hardware) { t.BindFlags = 0; t.Usage = D3D11_USAGE_STAGING; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ; hr(dev_->CreateTexture2D(&t, nullptr, &stage_), "texture de lecture"); }
+    }
+    void loop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        while (!stop_) {
+            ComPtr<IMFMediaEvent> e; if (FAILED(gen_->GetEvent(0, &e))) break;
+            MediaEventType t = MEUnknown; e->GetType(&t);
+            if (t == METransformNeedInput) { { std::lock_guard<std::mutex> l(m_); ++need_; } cv_.notify_all(); }
+            else if (t == METransformHaveOutput) pull();
+            else if (t == MEError) { failed_ = true; cv_.notify_all(); }
+        }
+    }
+    bool pull() {
+        MFT_OUTPUT_STREAM_INFO si{}; mft_->GetOutputStreamInfo(0, &si); MFT_OUTPUT_DATA_BUFFER o{}; ComPtr<IMFSample> own;
+        if (!(si.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES))) { ComPtr<IMFMediaBuffer> b; MFCreateSample(&own); MFCreateMemoryBuffer(std::max<DWORD>(si.cbSize, 4 << 20), &b); own->AddBuffer(b.Get()); o.pSample = own.Get(); }
+        DWORD st = 0; const HRESULT r = mft_->ProcessOutput(0, 1, &o, &st); if (o.pEvents) o.pEvents->Release();
+        if (r == MF_E_TRANSFORM_STREAM_CHANGE) { ComPtr<IMFMediaType> t; if (SUCCEEDED(mft_->GetOutputAvailableType(0, 0, &t))) mft_->SetOutputType(0, t.Get(), 0); return true; }
+        if (FAILED(r)) { if (r != MF_E_TRANSFORM_NEED_MORE_INPUT && !stop_) failed_ = true; return false; }
+        ComPtr<IMFSample> s; if (own) s = own; else s.Attach(o.pSample);
+        LONGLONG t = 0; s->GetSampleTime(&t); UINT32 key = 0; s->GetUINT32(MFSampleExtension_CleanPoint, &key); ComPtr<IMFMediaBuffer> b; BYTE* p; DWORD n = 0; if (FAILED(s->ConvertToContiguousBuffer(&b)) || FAILED(b->Lock(&p, nullptr, &n))) return true;
+        std::pair<int64_t, int64_t> w0{nowUs(), nowUs()}; { std::lock_guard<std::mutex> l(m_); auto i = started_.find(t); if (i != started_.end()) { w0 = i->second; started_.erase(started_.begin(), std::next(i)); } }
+        if (key && !header_.empty() && !hasParams(p, n)) { std::vector<uint8_t> v(header_); v.insert(v.end(), p, p + n); out_({v.data(), v.size(), w0.first, w0.second, true}); } else out_({p, n, w0.first, w0.second, key != 0});
+        b->Unlock(); return true;
+    }
+    bool hasParams(const uint8_t* p, size_t n) const { for (size_t i = 0; i + 4 < n && i < 400; ++i) if (!p[i] && !p[i + 1] && p[i + 2] == 1) { const int t = hevc ? (p[i + 3] >> 1) & 63 : p[i + 3] & 31; if (t == (hevc ? 33 : 7)) return true; } return false; }
+
+    Out out_; ComPtr<ID3D11Device> dev_; ComPtr<ID3D11DeviceContext> ctx_; ComPtr<IMFActivate> act_; ComPtr<IMFTransform> mft_; ComPtr<ICodecAPI> api_; ComPtr<IMFMediaEventGenerator> gen_; ComPtr<IMFDXGIDeviceManager> mgr_;
+    ComPtr<ID3D11VideoDevice> vdev_; ComPtr<ID3D11VideoContext> vctx_; ComPtr<ID3D11VideoProcessorEnumerator> en_; ComPtr<ID3D11VideoProcessor> vp_; ComPtr<ID3D11VideoProcessorInputView> in_; ComPtr<ID3D11Texture2D> stage_; Slot ring_[kRing];
+    std::mutex m_; std::condition_variable cv_; int need_ = 0; std::atomic<bool> stop_{false}, failed_{false}; std::thread events_; std::map<int64_t, std::pair<int64_t, int64_t>> started_; std::vector<uint8_t> header_; int64_t stamp_ = 0; unsigned next_ = 0; int fps_ = 60;
+};

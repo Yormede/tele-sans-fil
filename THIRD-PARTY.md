@@ -1,6 +1,6 @@
 # Code tiers
 
-À ce jour, le dépôt ne contient aucun code tiers, sauf le lanceur Gradle de `zappette` (voir plus bas). Le module `ecran-sans-fil/synchro` est écrit pour ce projet et n'utilise que la bibliothèque standard C++.
+Le dépôt ne contient pas de bibliothèque tierce, sauf le lanceur Gradle de `zappette` (voir plus bas). Le module `ecran-sans-fil/synchro` n'utilise que la bibliothèque standard C++.
 
 Tout code repris plus tard sera listé ici avec son auteur, sa licence et son adresse d'origine. Le code sous GPL n'est pas accepté dans ce dépôt, qui est sous licence MIT.
 
@@ -39,3 +39,35 @@ Le dossier `zappette` ne contient aucun de ces composants, sauf le lanceur Gradl
 | androidtvremote2 0.3.3, utilisé par les scripts de `tools` | Apache-2.0 |
 
 Textes : [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0), [MIT](https://opensource.org/license/mit), [EPL-1.0](https://www.eclipse.org/legal/epl-v10.html).
+
+## Écran sans fil (`ecran-sans-fil/app`)
+
+- **OpenSSL** (Apache-2.0) : lié à l'application Google TV à la compilation, non inclus ici.
+- **Parsec Virtual Display Driver** : pilote de Parsec, à installer à part, non inclus ni redistribué. Sans lui, seuls les modes Copie et Haut-parleur fonctionnent.
+- **parsec-vdd**, https://github.com/nomi-san/parsec-vdd : `pc/ecran_virtuel.hpp` reprend l'interface du pilote décrite par ce projet, sous la licence suivante.
+
+```text
+Copyright (c) 2023, Nguyen Duy All rights reserved.
+GitHub repo: https://github.com/nomi-san/parsec-vdd/
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
