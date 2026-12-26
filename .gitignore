@@ -1,0 +1,34 @@
+# secrets et réglages locaux
+*.jks
+*.keystore
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+local.properties
+# propres à une maison
+diagnostic.md
+releve-tele.md
+captures/
+mesures/
+mesures.md
+*.log
+*.csv
+resultats-*.json
+# binaires et fichiers produits
+*.exe
+*.dll
+*.obj
+*.o
+*.a
+*.so
+*.pdb
+*.apk
+*.aab
+*.idsig
+*.dex
+*.class
+build/
+build-*/
