@@ -94,7 +94,7 @@ public:
     }
     // Mesure réelle : le son captureUs est entendu à l'heure localUs (AAudioStream_getTimestamp).
     void audioClock(int64_t captureUs, int64_t localUs) {
-        if (state_ != State::Playing || armed_ || localUs < anchorLocal_) return;
+        if (state_ != State::Playing || armed_ || localUs < startLocal_) return;
         const int64_t p = positionUs(localUs), error = captureUs - p;
         if (!learned_) {               // le délai de départ réel sert pour la prochaine reprise
             learned_ = true;
@@ -107,12 +107,21 @@ public:
     // Les images déjà programmées gardent leur heure ; la nouvelle marge vaut pour les suivantes.
     int64_t setDecodeLead(int64_t us) { return c_.decodeLeadUs = clamp(us, 0, c_.lowWaterUs - c_.periodUs - c_.pollUs); }
 
+    // Réserve, à chaud : lowUs est le son déjà parti vers le haut-parleur (rien ne sert de descendre dessous).
+    void setReserve(int64_t targetUs, int64_t lowUs) {
+        c_.drainUs = clamp(lowUs, 0, 400000); c_.lowWaterUs = clamp(lowUs, c_.decodeLeadUs + c_.periodUs + c_.pollUs, 400000);
+        c_.targetUs = clamp(targetUs, c_.lowWaterUs + 8000, 900000); if (c_.maxUs < c_.targetUs) c_.maxUs = c_.targetUs;
+    }
+    // Avance de ce qui est reçu sur ce qui est entendu ; négatif hors lecture.
+    int64_t reserveUs(int64_t nowUs) const { return state_ == State::Playing && !armed_ && nowUs >= startLocal_ ? reserve(positionUs(nowUs)) : -1; }
+
     State state() const { return state_; }
     const Counters& counters() const { return k_; }
     int held() const { return n_ + m_; }
     int64_t startLatencyUs() const { return startLatency_; }
     int64_t positionUs(int64_t nowUs) const {
-        const int64_t dt = nowUs > anchorLocal_ ? nowUs - anchorLocal_ : 0;
+        // Le repère peut être dans le futur (son remis à la sortie, pas encore entendu) : on remonte alors le temps.
+        const int64_t dt = (nowUs > startLocal_ ? nowUs : startLocal_) - anchorLocal_;
         const int64_t p = anchorPts_ + int64_t(double(dt) * speed_);
         return p < frozen_ ? p : frozen_;
     }
@@ -130,8 +139,8 @@ public:
             const bool stuck = overdueBy(nowUs) > c_.decodeStallUs;
             const int64_t r = reserve(positionUs(nowUs));
             // Tant que le départ n'a pas eu lieu, la réserve se remplit encore.
-            if (stuck || (nowUs >= anchorLocal_ && r < c_.lowWaterUs)) { if (stuck) ++k_.decodeStalls; pause(nowUs, s); }
-            else if (nowUs >= anchorLocal_) adjust(r, nowUs, s);
+            if (stuck || (nowUs >= startLocal_ && r < c_.lowWaterUs)) { if (stuck) ++k_.decodeStalls; pause(nowUs, s); }
+            else if (nowUs >= startLocal_) adjust(r, nowUs, s);
         }
         finish(nowUs, s);
         program(nowUs, s);
@@ -173,13 +182,13 @@ private:
 
     void skipTo(int64_t pts, int64_t nowUs, Step& s) {
         anchorPts_ = floor_ = frozen_ = pts;
-        anchorLocal_ = nowUs;
+        anchorLocal_ = startLocal_ = nowUs;
         s.skip = true;
         s.skipToUs = pts;
     }
     void pause(int64_t nowUs, Step& s) {
         // Départ encore en attente : aucun son n'est parti, la position ne bouge plus.
-        frozen_ = armed_ ? anchorPts_ : positionUs(nowUs) + (nowUs < anchorLocal_ ? 0 : c_.drainUs);
+        frozen_ = armed_ ? anchorPts_ : positionUs(nowUs) + (nowUs < startLocal_ ? 0 : c_.drainUs);
         s.pauseAudio = !armed_;
         armed_ = false;
         state_ = State::Buffering;
@@ -200,7 +209,7 @@ private:
         if (r < enough || r <= 0) return;
         if (r > c_.maxUs) skipTo(frozen_ + r - enough, nowUs, s);
         anchorPts_ = frozen_;
-        anchorLocal_ = nowUs + wait;
+        anchorLocal_ = startLocal_ = nowUs + wait;
         frozen_ = INT64_MAX;
         speed_ = 1.0;
         filtered_ = double(reserve(anchorPts_) + wait);
@@ -219,7 +228,8 @@ private:
         if (d < -c_.maxSpeedDelta) d = -c_.maxSpeedDelta;
         const double diff = 1 + d - speed_;
         if (diff < 0.0002 && diff > -0.0002) return;
-        if (nowUs > anchorLocal_) { anchorPts_ = positionUs(nowUs); anchorLocal_ = nowUs; }
+        anchorPts_ = positionUs(nowUs);
+        anchorLocal_ = nowUs;
         speed_ = 1 + d;
         s.setSpeed = true;
         s.speed = speed_;
@@ -271,7 +281,7 @@ private:
     int n_ = 0, m_ = 0;
     Counters k_;
     int64_t audioFirst_ = kNone, videoFirst_ = kNone, audioEnd_ = kNone, videoEnd_ = kNone;
-    int64_t anchorPts_ = 0, anchorLocal_ = 0, frozen_ = INT64_MAX, floor_ = kNone, lastPoll_ = kNone;
+    int64_t anchorPts_ = 0, anchorLocal_ = 0, startLocal_ = 0, frozen_ = INT64_MAX, floor_ = kNone, lastPoll_ = kNone;
     int64_t startLatency_ = 0;
     double speed_ = 1.0, filtered_ = 0;
     bool learned_ = false, armed_ = false, configRejected_ = false;

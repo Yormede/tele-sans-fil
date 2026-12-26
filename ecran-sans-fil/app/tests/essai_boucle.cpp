@@ -12,6 +12,7 @@ int main(int c, char** v) try {
     if (c < 4) return 2;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION); timeBeginPeriod(1); setvbuf(stdout, nullptr, _IONBF, 0);
     Settings s; s.kind = !strcmp(v[1], "hp") ? Settings::Speaker : !strcmp(v[1], "virtuel") ? Settings::Extend : Settings::Mirror; s.locked = !strcmp(v[2], "verrouille"); const int secs = atoi(v[3]); s.simLoss = c > 4 ? atof(v[4]) : 0; const bool cut = c > 5 && atoi(v[5]); if (c > 6) sscanf_s(v[6], "%dx%d", &s.w, &s.h);
+    if (getenv("RESERVE")) s.reserveMs = atoi(getenv("RESERVE")); s.pattern = getenv("MIRE") != nullptr;
     const uint16_t port = uint16_t(48000 + GetCurrentProcessId() % 1000);
     std::atomic<bool> tone{getenv("SON") != nullptr}; std::thread wh; if (tone) wh = std::thread([&] { whisper(tone); });
     FakeDecoder d; FakeAudio a; Receiver r(d, a); r.link.name = "Télé simulée"; if (!r.open(port)) return 3; const char* out = getenv("FLUX"); if (out) fopen_s(&d.f, out, "wb");
@@ -19,14 +20,15 @@ int main(int c, char** v) try {
     Engine e; e.pairStart("127.0.0.1", "PC", port); bool done = false;
     for (int i = 0; i < 100 && !done; ++i) { Sleep(50); if (e.pairing() == PcLink::Pairing::Code && r.status().pairing == 2) { const bool same = e.expectedCodeForTests() == r.status().code; printf("codes identiques : %d\n", same); e.pairCode(r.status().code); r.userAccept(); } done = e.pairing() == PcLink::Pairing::Done; }
     if (!done) { printf("ECHEC association\n"); run = false; tv.join(); return 1; }
-    const Key k = e.pairKey(); e.start("127.0.0.1", k, s, port); const int64_t t0 = nowUs(); bool cutDone = false; uint32_t worst = 0; int worstErr = 0;
+    const Key k = e.pairKey(); e.muteVideo = getenv("RETARD") != nullptr; e.start("127.0.0.1", k, s, port); if (getenv("RELANCE")) { Sleep(20000); e.stop(); Sleep(500); e.start("127.0.0.1", k, s, port); printf("  relance apres 20 s\n"); } const int64_t t0 = nowUs(); bool cutDone = false; uint32_t worst = 0; int worstErr = 0;
     while (nowUs() - t0 < secs * 1000000ll) {
         Sleep(1000); const int sec = int((nowUs() - t0) / 1000000); const auto x = e.status(); const Report& q = x.tv; worst = std::max<uint32_t>(worst, q.totalP99); if (sec > 3) worstErr = std::max(worstErr, abs(int(q.avError)));
         if (sec % 5 == 0 || secs <= 12) printf("  %2ds co=%d images=%u jetees=%u total=%.1f/%.1f ms decod=%.1f rtt=%.1f son=%.1f ms ecart=%.1f ms figes=%u manques son=%u | encod=%.1f ms %.1f Mbit/s cible %d resent=%llu etat=%d %s\n", sec, x.connected, q.shown, q.dropped, q.totalP50 / 10., q.totalP99 / 10., q.decodeP50 / 10., q.rtt / 10., q.audioTotal / 10., q.avError / 10., q.stalls, q.underruns, x.encodeMs, x.mbps, x.kbps, (unsigned long long)x.resent, q.state, x.error.c_str());
-        if (cut && !cutDone && sec >= secs / 2) { cutDone = true; printf("  coupure simulee de 6 s\n"); e.simCut = true; Sleep(6000); e.simCut = false; }
+        if (getenv("RETARD")) e.muteVideo = sec < atoi(getenv("RETARD"));
+        if (cut && !cutDone && sec >= (getenv("COUPURE") ? atoi(getenv("COUPURE")) : secs / 2)) { cutDone = true; printf("  coupure simulee de 6 s\n"); e.simCut = true; Sleep(6000); e.simCut = false; }
     }
     tone = false; if (wh.joinable()) wh.join();
     const auto x = e.status(); e.stop(); Sleep(300); run = false; tv.join(); a.close(); if (d.f) fclose(d.f);
-    printf("encodeur %s sur %s ; affichees %d, ordre %d, tampons tenus max %d, son plein %lld, silence %lld, ecart max %.1f ms, connecte a la fin %d\n", x.encoder.c_str(), x.gpu.c_str(), d.shows, d.ordered, d.maxHeld, a.loud, a.quiet, worstErr / 10., x.connected);
+    printf("encodeur %s sur %s ; affichees %d, ordre %d, tampons tenus max %d, son plein %lld, silence %lld, ecart max %.1f ms, connecte a la fin %d, reprises forcees %d\n", x.encoder.c_str(), x.gpu.c_str(), d.shows, d.ordered, d.maxHeld, a.loud, a.quiet, worstErr / 10., x.connected, r.restarts_);
     return x.connected && d.ordered ? 0 : 1;
 } catch (const std::exception& e) { printf("ECHEC : %s\n", e.what()); return 1; }

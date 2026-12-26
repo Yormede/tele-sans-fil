@@ -2,6 +2,7 @@
 // Media Foundation expose l'encodeur de chaque marque (NVENC, AMF, Quick Sync) par la même interface.
 #pragma once
 #include "com.hpp"
+#include "nvenc.hpp"
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
@@ -12,6 +13,7 @@
 #include <mfidl.h>
 #include <mftransform.h>
 #include <atomic>
+#include <algorithm>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -61,6 +63,13 @@ public:
         hr(dev->CreateTexture2D(&t, nullptr, &base_), "texture"); hr(dev->CreateTexture2D(&t, nullptr, &comp_), "texture"); hr(dev->CreateRenderTargetView(comp_.Get(), nullptr, &rtv_), "cible");
         shaders(); have_ = false; visible_ = false;
     }
+    // Image d'essai sur une carte donnée, sans écran branché : sert à vérifier chaque encodeur.
+    void synthetic(UINT adapter, int width, int height) {
+        close(); ComPtr<IDXGIFactory1> f; ComPtr<IDXGIAdapter1> a; hr(CreateDXGIFactory1(IID_PPV_ARGS(&f)), "DXGI"); hr(f->EnumAdapters1(adapter, &a), "carte"); DXGI_ADAPTER_DESC1 ad; a->GetDesc1(&ad); luid = ad.AdapterLuid; gpu = utf8(ad.Description); w = width; h = height;
+        hr(D3D11CreateDevice(a.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx), "Direct3D 11"); ComPtr<ID3D11Multithread> mt; if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
+        D3D11_TEXTURE2D_DESC t{}; t.Width = UINT(w); t.Height = UINT(h); t.MipLevels = t.ArraySize = 1; t.Format = DXGI_FORMAT_B8G8R8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; hr(dev->CreateTexture2D(&t, nullptr, &comp_), "texture"); hr(dev->CreateRenderTargetView(comp_.Get(), nullptr, &rtv_), "cible");
+    }
+    void paint(int n) { ComPtr<ID3D11DeviceContext1> c1; if (FAILED(ctx.As(&c1))) return; for (int i = 0; i < 40; ++i) { const float k[4] = {float((i * 37 + n) % 255) / 255, float((i * 91) % 255) / 255, float((n * 3) % 255) / 255, 1}; const LONG x = LONG((i * 97 + n * 9) % w), y = LONG((i * 53) % h); D3D11_RECT r{x, y, x + 300, y + 200}; c1->ClearView(rtv_.Get(), k, &r, 1); } }
     void close() { dup_.Reset(); base_.Reset(); comp_.Reset(); rtv_.Reset(); cur_[0].Reset(); cur_[1].Reset(); ctx.Reset(); dev.Reset(); }
 
     // Attend un changement, au plus waitMs. captureUs : heure où Windows a présenté l'image.
@@ -128,38 +137,59 @@ struct Encoded { const uint8_t* data; size_t size; int64_t captureUs, startUs; b
 class Encoder {
 public:
     using Out = std::function<void(const Encoded&)>;
-    bool hevc = true, hardware = true; std::string name; int w = 0, h = 0;
+    enum class Path { Media, Nvidia, Software }; Path path = Path::Media; bool hevc = true, hardware = true; std::string name, notes, choice; int w = 0, h = 0;
     ~Encoder() { close(); }
 
-    void open(Capture& c, int width, int height, int fps, int kbps, Out out) {
-        close(); out_ = std::move(out); ctx_ = c.ctx; dev_ = c.dev; fps_ = fps;
+    // Choix automatique : chaque voie matérielle est chronométrée sur quelques images, la plus rapide est gardée.
+    void openBest(Capture& c, int width, int height, int fps, int kbps, bool allowNvidia, Out out) {
+        static std::mutex cm; static std::map<std::string, Path> known; const std::string id = c.gpu + std::to_string(width) + "x" + std::to_string(height) + (allowNvidia ? "n" : ""); Path best = Path::Media; bool have = false;
+        { std::lock_guard<std::mutex> l(cm); auto i = known.find(id); if (i != known.end()) { best = i->second; have = true; } }
+        if (!have && allowNvidia && Nvenc::adapter() >= 0) { const double a = trial(c, width, height, fps, kbps, Path::Media), b = trial(c, width, height, fps, kbps, Path::Nvidia); char n[96]; std::snprintf(n, sizeof n, "voies mesurées : %.1f ms et NVIDIA %.1f ms", a / 1000, b / 1000); choice = n; best = b < a * 0.85 ? Path::Nvidia : Path::Media; std::lock_guard<std::mutex> l(cm); known[id] = best; }
+        open(c, width, height, fps, kbps, std::move(out), best);
+    }
+    double trial(Capture& c, int width, int height, int fps, int kbps, Path p) {
+        std::mutex m; std::vector<double> t; notes.clear();
+        try { close(); fps_ = fps; prepare(c, width, height, p, [&](const Encoded& e) { std::lock_guard<std::mutex> l(m); t.push_back(double(nowUs() - e.startUs)); }); if (!start(c, kbps)) return 1e9; for (int i = 0; i < 36; ++i) { encode(nowUs(), i == 0, 40); Sleep(12); } Sleep(60); } catch (const std::exception& e) { notes += std::string(e.what()) + "\n"; close(); return 1e9; }
+        close(); if (t.size() < 26) return 1e9; t.erase(t.begin(), t.begin() + 14);   // les premières images mesurent la mise en route
+        std::sort(t.begin(), t.end()); return t[t.size() / 2];
+    }
+    void open(Capture& c, int width, int height, int fps, int kbps, Out out, Path first = Path::Media) {
+        if (first == Path::Nvidia) try { close(); fps_ = fps; prepare(c, width, height, first, out); if (start(c, kbps)) return; } catch (const std::exception& e) { notes += std::string(e.what()) + "\n"; }
+        path = Path::Media; close(); out_ = std::move(out); ctx_ = c.ctx; dev_ = c.dev; fps_ = fps;
         std::string why;
         for (int k = 0; k < 3; ++k) {
-            hevc = k == 0; hardware = k < 2; w = width & ~1; h = height & ~1;
+            hevc = k == 0; hardware = k < 2; path = hardware ? Path::Media : Path::Software; w = width & ~1; h = height & ~1;
             if (!hardware && h > 1080) { w = (w * 1080 / h) & ~1; h = 1080; }      // l'encodeur logiciel ne suit pas en 4K
-            try { if (start(c, kbps)) return; } catch (const std::exception& e) { why = e.what(); }
+            try { if (start(c, kbps)) return; } catch (const std::exception& e) { why = e.what(); notes += (hevc ? "HEVC : " : "H.264 : ") + why + "\n"; }
             close();
         }
         throw std::runtime_error("Aucun encodeur vidéo utilisable. " + why);
     }
     void close() {
-        stop_ = true; { std::lock_guard<std::mutex> l(m_); } cv_.notify_all();
+        nv_.close(); stop_ = true; { std::lock_guard<std::mutex> l(m_); } cv_.notify_all();
         if (mft_) mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
         if (act_) act_->ShutdownObject();
         if (events_.joinable()) events_.join();
         gen_.Reset(); api_.Reset(); mft_.Reset(); act_.Reset(); mgr_.Reset(); vp_.Reset(); en_.Reset(); vctx_.Reset(); vdev_.Reset(); in_.Reset(); stage_.Reset();
         for (auto& t : ring_) t = Slot(); need_ = 0; started_.clear(); header_.clear(); stop_ = false; failed_ = false;
     }
-    bool failed() const { return failed_; }
+    bool failed() const { return failed_ || nv_.failed(); }
     bool idle() { std::lock_guard<std::mutex> l(m_); return started_.empty(); }   // rien en cours d'encodage
-    void bitrate(int kbps) { set(CODECAPI_AVEncCommonMeanBitRate, uint32_t(kbps) * 1000u); set(CODECAPI_AVEncCommonBufferSize, uint32_t(kbps) * 1000u / uint32_t(fps_) * 3 / 2); }
+    void bitrate(int kbps) { if (path == Path::Nvidia) { nv_.bitrate(kbps); return; } set(CODECAPI_AVEncCommonMeanBitRate, uint32_t(kbps) * 1000u); set(CODECAPI_AVEncCommonBufferSize, uint32_t(kbps) * 1000u / uint32_t(fps_) * 3 / 2); }
 
     // false : encodeur encore occupé, l'image est sautée.
     bool encode(int64_t captureUs, bool key, int waitMs) {
-        if (hardware) { std::unique_lock<std::mutex> l(m_); if (!cv_.wait_for(l, std::chrono::milliseconds(waitMs), [&] { return need_ > 0 || stop_ || failed_; }) || need_ <= 0) return false; --need_; }
+        const bool nv = path == Path::Nvidia; if (nv && !nv_.wait(waitMs)) return false;
+        if (hardware && !nv) { std::unique_lock<std::mutex> l(m_); if (!cv_.wait_for(l, std::chrono::milliseconds(waitMs), [&] { return need_ > 0 || stop_ || failed_; }) || need_ <= 0) return false; --need_; }
         const int64_t t0 = nowUs(); Slot& s = ring_[next_++ % kRing];
         D3D11_VIDEO_PROCESSOR_STREAM st{}; st.Enable = TRUE; st.pInputSurface = in_.Get();
         hr(vctx_->VideoProcessorBlt(vp_.Get(), s.view.Get(), 0, 1, &st), "conversion NV12");
+        if (nv) {
+            const int64_t tag = ++stamp_; { std::lock_guard<std::mutex> l(m_); started_[tag] = {captureUs, t0}; if (started_.size() > 64) started_.erase(started_.begin()); }
+            if (sameGpu_) { ctx_->Flush(); nv_.texture(s.tex.Get(), tag, key); }
+            else { ctx_->CopyResource(stage_.Get(), s.tex.Get()); D3D11_MAPPED_SUBRESOURCE m; hr(ctx_->Map(stage_.Get(), 0, D3D11_MAP_READ, 0, &m), "lecture"); const int64_t a = nowUs(); nv_.memory(static_cast<uint8_t*>(m.pData), m.RowPitch, tag, key); ctx_->Unmap(stage_.Get(), 0); convertUs = a - t0; copyUs = nowUs() - a; }
+            return true;
+        }
         ComPtr<IMFMediaBuffer> b; ComPtr<IMFSample> smp;
         if (hardware) { hr(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), s.tex.Get(), 0, FALSE, &b), "tampon"); ComPtr<IMF2DBuffer> d2; DWORD n = 0; if (SUCCEEDED(b.As(&d2))) d2->GetContiguousLength(&n); b->SetCurrentLength(n); }
         else {
@@ -177,20 +207,30 @@ public:
         return true;
     }
 
+    int64_t convertUs = 0, copyUs = 0;   // copie entre cartes, dernière image
+
 private:
     static constexpr int kRing = 8;
     struct Slot { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11VideoProcessorOutputView> view; };
     bool set(const GUID& g, uint32_t v) { if (!api_) return false; VARIANT x; VariantInit(&x); x.vt = VT_UI4; x.ulVal = v; return SUCCEEDED(api_->SetValue(&g, &x)); }
     bool set(const GUID& g, bool v) { if (!api_) return false; VARIANT x; VariantInit(&x); x.vt = VT_BOOL; x.boolVal = v ? VARIANT_TRUE : VARIANT_FALSE; return SUCCEEDED(api_->SetValue(&g, &x)); }
 
+    void prepare(Capture& c, int width, int height, Path p, Out out) { path = p; hevc = hardware = true; out_ = std::move(out); ctx_ = c.ctx; dev_ = c.dev; w = width & ~1; h = height & ~1; }
     bool start(Capture& c, int kbps) {
+        if (path == Path::Nvidia) {
+            DXGI_ADAPTER_DESC1 ad{}; ComPtr<IDXGIFactory1> f; ComPtr<IDXGIAdapter1> a; const int i = Nvenc::adapter(); if (i < 0) return false;
+            hr(CreateDXGIFactory1(IID_PPV_ARGS(&f)), "DXGI"); hr(f->EnumAdapters1(UINT(i), &a), "carte"); a->GetDesc1(&ad); sameGpu_ = !memcmp(&ad.AdapterLuid, &c.luid, sizeof c.luid); name = "NVENC direct, " + utf8(ad.Description) + (sameGpu_ ? "" : ", copie entre cartes");
+            converter(c); nv_.open(sameGpu_ ? c.dev.Get() : nullptr, w, h, fps_, kbps, [this](const Nvenc::Packet& p) { std::pair<int64_t, int64_t> x{nowUs(), nowUs()}; { std::lock_guard<std::mutex> l(m_); auto k = started_.find(p.tag); if (k != started_.end()) { x = k->second; started_.erase(started_.begin(), std::next(k)); } } out_({p.data, p.size, x.first, x.second, p.key}); });
+            return true;
+        }
         const GUID sub = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264; MFT_REGISTER_TYPE_INFO oi{MFMediaType_Video, sub};
         ComPtr<IMFAttributes> at; hr(MFCreateAttributes(&at, 1), "attributs"); if (hardware) at->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&c.luid), sizeof c.luid);
         IMFActivate** list = nullptr; UINT32 n = 0; hr(MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, (hardware ? MFT_ENUM_FLAG_HARDWARE : MFT_ENUM_FLAG_SYNCMFT) | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &oi, hardware ? at.Get() : nullptr, &list, &n), "liste des encodeurs");
         if (n) act_ = list[0];
         for (UINT32 i = 0; i < n; ++i) list[i]->Release();
-        CoTaskMemFree(list); if (!n) return false;
+        CoTaskMemFree(list); if (!n) throw std::runtime_error("aucun encodeur matériel déclaré par le pilote");
         wchar_t* fn = nullptr; UINT32 fl = 0; if (SUCCEEDED(act_->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &fn, &fl))) { name = utf8(fn); CoTaskMemFree(fn); }
+        if (hardware) act_->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&c.luid), sizeof c.luid);
         hr(act_->ActivateObject(IID_PPV_ARGS(&mft_)), "activation de l'encodeur"); mft_.As(&api_);
         ComPtr<IMFAttributes> ma;
         if (hardware) {
@@ -219,9 +259,9 @@ private:
         const double k = std::min(double(w) / c.w, double(h) / c.h); const LONG dw = LONG(c.w * k) & ~1, dh = LONG(c.h * k) & ~1; RECT r{(w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2}; vctx_->VideoProcessorSetStreamDestRect(vp_.Get(), 0, TRUE, &r);
         D3D11_VIDEO_COLOR bl{}; bl.YCbCr = {16 / 255.f, .5f, .5f, 1}; vctx_->VideoProcessorSetOutputBackgroundColor(vp_.Get(), TRUE, &bl);
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{}; iv.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D; hr(vdev_->CreateVideoProcessorInputView(c.image(), en_.Get(), &iv, &in_), "vue d'entrée");
-        D3D11_TEXTURE2D_DESC t{}; t.Width = UINT(w); t.Height = UINT(h); t.MipLevels = t.ArraySize = 1; t.Format = DXGI_FORMAT_NV12; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_RENDER_TARGET | (hardware ? D3D11_BIND_VIDEO_ENCODER : 0);
+        D3D11_TEXTURE2D_DESC t{}; t.Width = UINT(w); t.Height = UINT(h); t.MipLevels = t.ArraySize = 1; t.Format = DXGI_FORMAT_NV12; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_RENDER_TARGET | (hardware && path == Path::Media ? D3D11_BIND_VIDEO_ENCODER : 0);
         for (auto& s : ring_) { if (FAILED(dev_->CreateTexture2D(&t, nullptr, &s.tex))) { t.BindFlags = D3D11_BIND_RENDER_TARGET; hr(dev_->CreateTexture2D(&t, nullptr, &s.tex), "texture NV12"); } D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{}; ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D; hr(vdev_->CreateVideoProcessorOutputView(s.tex.Get(), en_.Get(), &ov, &s.view), "vue de sortie"); }
-        if (!hardware) { t.BindFlags = 0; t.Usage = D3D11_USAGE_STAGING; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ; hr(dev_->CreateTexture2D(&t, nullptr, &stage_), "texture de lecture"); }
+        if (!hardware || (path == Path::Nvidia && !sameGpu_)) { t.BindFlags = 0; t.Usage = D3D11_USAGE_STAGING; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ; hr(dev_->CreateTexture2D(&t, nullptr, &stage_), "texture de lecture"); }
     }
     void loop() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -247,7 +287,7 @@ private:
     }
     bool hasParams(const uint8_t* p, size_t n) const { for (size_t i = 0; i + 4 < n && i < 400; ++i) if (!p[i] && !p[i + 1] && p[i + 2] == 1) { const int t = hevc ? (p[i + 3] >> 1) & 63 : p[i + 3] & 31; if (t == (hevc ? 33 : 7)) return true; } return false; }
 
-    Out out_; ComPtr<ID3D11Device> dev_; ComPtr<ID3D11DeviceContext> ctx_; ComPtr<IMFActivate> act_; ComPtr<IMFTransform> mft_; ComPtr<ICodecAPI> api_; ComPtr<IMFMediaEventGenerator> gen_; ComPtr<IMFDXGIDeviceManager> mgr_;
+    Nvenc nv_; bool sameGpu_ = false; Out out_; ComPtr<ID3D11Device> dev_; ComPtr<ID3D11DeviceContext> ctx_; ComPtr<IMFActivate> act_; ComPtr<IMFTransform> mft_; ComPtr<ICodecAPI> api_; ComPtr<IMFMediaEventGenerator> gen_; ComPtr<IMFDXGIDeviceManager> mgr_;
     ComPtr<ID3D11VideoDevice> vdev_; ComPtr<ID3D11VideoContext> vctx_; ComPtr<ID3D11VideoProcessorEnumerator> en_; ComPtr<ID3D11VideoProcessor> vp_; ComPtr<ID3D11VideoProcessorInputView> in_; ComPtr<ID3D11Texture2D> stage_; Slot ring_[kRing];
     std::mutex m_; std::condition_variable cv_; int need_ = 0; std::atomic<bool> stop_{false}, failed_{false}; std::thread events_; std::map<int64_t, std::pair<int64_t, int64_t>> started_; std::vector<uint8_t> header_; int64_t stamp_ = 0; unsigned next_ = 0; int fps_ = 60;
 };

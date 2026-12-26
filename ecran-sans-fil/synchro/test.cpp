@@ -33,7 +33,7 @@ struct World {
     // Faux moteur vidéo : décode après ShowAt, affiche à l'heure dite, attend une décision s'il est en retard.
     struct Img { int64_t cap, at, done; bool told; };
     std::map<uint64_t, Img> eng;
-    int64_t decodeMs = 8, slowFrom = -1, slowTo = -1, slowMs = 0; int64_t leadAt = -1, leadUs = 0; int64_t clockJumpAt = -1, clockJumpUs = 0;
+    int64_t aheadMs = 0; int64_t decodeMs = 8, slowFrom = -1, slowTo = -1, slowMs = 0; int64_t leadAt = -1, leadUs = 0; int64_t clockJumpAt = -1, clockJumpUs = 0;
     double minLead = 1e9; Counters k; int64_t gotLead = 0;
 
     int64_t arrival(int64_t t, int64_t from, int64_t to, int64_t& last) {
@@ -57,7 +57,7 @@ struct World {
             if (t >= stopAt) { on = false; stopAt = INT64_MAX; }
             if (on) { heard += 1000 * speed * (1 + ppm / 1e6); if (heard > arrived) ++under; }
             if (t == clockJumpAt) heard += double(clockJumpUs);
-            if (on && t % 20 == 0) s.audioClock(int64_t(heard), t * 1000);
+            if (on && t % 20 == 0) s.audioClock(int64_t(heard) + aheadMs * 1000, (t + aheadMs) * 1000);
             if (t == leadAt) gotLead = s.setDecodeLead(leadUs);
             for (auto& e : eng) if (!e.second.told && e.second.done <= t * 1000) { e.second.told = true; s.frameDecoded(e.first, e.second.done); }
             if (t % 5 == 0) {
@@ -124,6 +124,9 @@ int main() {
     for (int64_t o : {60000, -60000}) { World w; w.cfg.offsetUs = o; w.run(20000); check(o > 0 ? "reglage fin +60 ms" : "reglage fin -60 ms", w.good() && !w.pauses); w.print(); }
     { World w; w.realStart = 150; w.aFrom = 5000; w.aTo = 5600; w.run(15000);
       check("delai de depart mal estime : appris pour la reprise", w.good(80000) && w.starts == 2 && w.errAfterRestart < 20000); w.print(); std::printf("      apres reprise %.1f ms, delai appris %.0f ms\n", w.errAfterRestart / 1000, double(w.learned) / 1000); }
+    { World w; w.aheadMs = 85; w.run(20000); check("horloge du son en avance de 85 ms", w.good() && w.pauses == 0); w.print(); }
+    { World w; w.aheadMs = 85; w.aFrom = 5000; w.aTo = 5600; w.run(15000); check("meme horloge, son coupe 600 ms : arret commun", w.good() && w.pauses == 1 && w.starts == 2); w.print(); }
+    { World w; w.aheadMs = 85; w.vFrom = 5000; w.vTo = 5600; w.run(15000); check("meme horloge, image coupee 600 ms : arret commun", w.good() && w.pauses == 1 && w.starts == 2); w.print(); }
     { World w; w.run(20000); check("marge respectee : decodage + une periode", w.good() && w.minLead >= 12000 + 16667 && w.k.lateFrames == 0); w.print(); }
     { World w; w.cfg.decodeLeadUs = 60000; w.decodeMs = 55; w.cfg.drainUs = 20000; w.realDrain = 20; w.aFrom = 5000; w.aTo = 5600; w.run(15000);
       check("son coupe pendant le decodage : images annulees puis reprises", w.good() && w.pauses == 1 && w.k.cancels > 0 && w.drops == 0 && w.lost == 0 && w.rendered > 840); w.print(); }

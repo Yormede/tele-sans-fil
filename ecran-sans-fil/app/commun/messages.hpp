@@ -10,7 +10,7 @@ namespace tvson {
 enum Kind : uint8_t { kVideo = 1, kVideoMark, kAudio, kConfig, kPong, kBye,  /* télé vers PC */ kPing = 32, kNack, kKeyRequest, kReport, kByeTv };
 enum VideoFlags : uint8_t { kFlagKey = 1 };
 
-struct StreamConfig { uint32_t gen = 0; bool video = false, audio = false, locked = true, overlay = false; uint8_t codec = 0; /* 0 HEVC, 1 H.264 */ uint16_t w = 0, h = 0, fps = 60, volume = 100, reserveMs = 250; int16_t offsetMs = 0; };
+struct StreamConfig { uint32_t gen = 0; bool video = false, audio = false, locked = true, overlay = false; uint8_t codec = 0; /* 0 HEVC, 1 H.264 */ uint16_t w = 0, h = 0, fps = 60, volume = 100, reserveMs = 0; int16_t offsetMs = 0; };
 inline Bytes encode(const StreamConfig& c) {
     Bytes b{kConfig}; put(b, c.gen); b.push_back(uint8_t(int(c.video) | int(c.audio) << 1 | int(c.locked) << 2 | int(c.overlay) << 3)); b.push_back(c.codec);
     put(b, c.w); put(b, c.h); put(b, c.fps); put(b, c.volume); put(b, c.reserveMs); put(b, uint16_t(c.offsetMs)); return b;
@@ -18,7 +18,7 @@ inline Bytes encode(const StreamConfig& c) {
 inline bool decode(Reader r, StreamConfig& c) {
     c.gen = r.get<uint32_t>(); const uint8_t f = r.get<uint8_t>(); c.video = f & 1; c.audio = f & 2; c.locked = f & 4; c.overlay = f & 8; c.codec = r.get<uint8_t>();
     c.w = r.get<uint16_t>(); c.h = r.get<uint16_t>(); c.fps = r.get<uint16_t>(); c.volume = r.get<uint16_t>(); c.reserveMs = r.get<uint16_t>(); c.offsetMs = int16_t(r.get<uint16_t>());
-    return r.ok && c.codec <= 1 && (!c.video || (c.w >= 64 && c.h >= 64 && c.w <= 4096 && c.h <= 2304 && c.fps >= 1 && c.fps <= 240)) && c.volume <= 100 && c.reserveMs >= 150 && c.reserveMs <= 1000;
+    return r.ok && c.codec <= 1 && (!c.video || (c.w >= 64 && c.h >= 64 && c.w <= 4096 && c.h <= 2304 && c.fps >= 1 && c.fps <= 240)) && c.volume <= 100 && (c.reserveMs == 0 /* automatique */ || (c.reserveMs >= 100 && c.reserveMs <= 1000));
 }
 // Mesures de la télé, envoyées deux fois par seconde. Durées en dixièmes de ms.
 struct Report {
@@ -59,7 +59,8 @@ public:
     uint32_t skipped() const { return skipped_; }
     void packet(Reader r, int64_t nowUs) {
         const uint32_t id = r.get<uint32_t>(); const int64_t cap = r.get<int64_t>(); const uint16_t i = r.get<uint16_t>(), n = r.get<uint16_t>(); const uint8_t fl = r.get<uint8_t>();
-        if (!r.ok || !n || i >= n || r.n > kVideoChunk || !r.n || id < next_ || id > next_ + 1000) { if (!(r.ok && id > next_ + 1000)) return; reset(); return; }
+        if (!r.ok || !n || i >= n || r.n > kVideoChunk || !r.n || id < next_) return;
+        if (id - next_ > 1000) { parts_.clear(); needKey_ = true; next_ = id; waiting_ = 0; }   // flux pris en route : les numéros ne repartent pas de zéro
         Part& p = parts_[id];
         if (p.have.empty()) { p.have.assign(n, 0); p.f.id = id; p.f.captureUs = cap; p.f.firstUs = nowUs; p.f.key = fl & kFlagKey; p.f.data.resize(size_t(n) * kVideoChunk); }
         if (p.have.size() != n || p.have[i]) return;
@@ -92,7 +93,6 @@ public:
     }
 private:
     struct Part { Frame f; std::vector<uint8_t> have; size_t got = 0, last = 0; bool full() const { return got && got == have.size(); } };
-    void reset() { parts_.clear(); needKey_ = true; }
     std::map<uint32_t, Part> parts_; uint32_t next_ = 0, markId_ = UINT32_MAX, skipped_ = 0; int64_t until_ = INT64_MIN, markUs_ = 0, waiting_ = 0; bool needKey_ = true, started_ = false;
 };
 }  // namespace tvson

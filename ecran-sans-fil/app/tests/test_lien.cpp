@@ -103,6 +103,10 @@ int main() {
     flow("flux avec 2 % de pertes et 8 ms de gigue", 0.02, 8000, false, 0.99);
     flow("flux avec 10 % de pertes", 0.10, 3000, false, 0.98);
     flow("coupure de 800 ms puis reprise", 0.01, 3000, true, 0.90);
+    { Assembler as; Frame f; bool got = true; const Bytes d(3000, 7);   // reconnexion après une longue diffusion
+      auto send = [&](uint32_t id, bool key) { splitVideo(id, id * 16667ll, key, d.data(), d.size(), [&](const Bytes& b) { as.packet(Reader{b.data() + 1, b.size() - 1}, 1); }); };
+      send(27000, false); got &= !as.pop(f, 2, 100000) && as.needKey(); send(27001, true); got &= as.pop(f, 3, 100000) && f.id == 27001 && f.key; send(27002, false); got &= as.pop(f, 4, 100000) && f.id == 27002 && !as.needKey();
+      check("image reprise au numero 27000, a partir d'une image cle", got); }
     std::printf("%d reussis, %d echoues\n", ok, ko);
     return ko != 0;
 }

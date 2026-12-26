@@ -3,7 +3,7 @@
 La télé devient un deuxième écran, une copie de l'écran ou un haut-parleur du PC, sur le réseau local.
 
 - `commun` : protocole, chiffrement, synchronisation et récepteur, sans code propre à Windows ou Android.
-- `pc` : capture, encodage matériel par Media Foundation, son par WASAPI, interface.
+- `pc` : capture, encodage matériel par Media Foundation ou NVENC (le plus rapide des deux est choisi), son par WASAPI, interface.
 - `tele` : décodage par MediaCodec, son par AAudio, écran d'accueil.
 - `tests` : essais avec pertes de paquets, coupures et télé simulée.
 
@@ -28,5 +28,5 @@ OPENSSL=chemin/openssl CLE=chemin/tele.keystore sh construire-tele.sh
 ## Limites connues
 
 - Pas encore essayé sur une vraie télé.
-- Encodage essayé avec une puce AMD ; NVIDIA et Intel passent par la même interface, sans essai à ce jour.
+- Encodage essayé avec une puce AMD (Media Foundation) et une carte NVIDIA (NVENC, y compris quand l'écran est branché sur une autre carte). Intel pas encore essayé.
 - Écrans pivotés non gérés.

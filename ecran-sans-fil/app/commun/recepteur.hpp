@@ -92,7 +92,7 @@ private:
         if (live_ && o.video == c.video && o.audio == c.audio && o.locked == c.locked && o.codec == c.codec && o.w == c.w && o.h == c.h && o.fps == c.fps && o.reserveMs == c.reserveMs && o.offsetMs == c.offsetMs) return;
         const uint32_t g = c.gen; teardown(); cfg_.gen = g; live_ = true;
         locked_ = c.locked && c.video && c.audio;
-        Config k; k.targetUs = c.reserveMs * 1000ll; k.lowWaterUs = 90000 + (k.targetUs - 150000) * 3 / 10; k.offsetUs = c.offsetMs * 1000ll; k.periodUs = 1000000 / 60;
+        Config k; k.targetUs = c.reserveMs ? c.reserveMs * 1000ll : 180000; k.lowWaterUs = std::min<int64_t>(92000, k.targetUs - 5000); k.drainUs = 85000; auto_ = !c.reserveMs; margin_ = 8000; dipMin_ = INT64_MAX; reach_ = 40000; dipSum_ = dipN_ = 0; outLag_.clear(); tuneAt_ = 0; stallsSeen_ = 0; k.offsetUs = c.offsetMs * 1000ll; k.periodUs = 1000000 / 60;
         sync_ = std::make_unique<Synchronizer>(Mode::Locked, k);
         player_ = std::make_unique<Player>(locked_ ? Player::Drive::External : Player::Drive::Speaker, 40);
         if (c.audio) audioOk_ = out_.open([this](int16_t* p, int n) { render(p, n); });
@@ -108,6 +108,8 @@ private:
         const auto w = link.sec.wanted(t, std::max<int64_t>(rtt_.at(0.5), 2000), locked_ ? 500000 : 200000);
         if (!w.empty()) { Bytes n{kNack}; for (uint32_t c : w) put(n, c); say(n); }
         if (live_) { if (cfg_.audio) audio(t); if (cfg_.video) video(t, clock); if (locked_) locked(t); }
+        // Image arrivée trop longtemps après le son : la réserve de son est pleine et n'avance plus. On repart ensemble du présent.
+        if (live_ && locked_ && sync_->state() != State::Playing && player_->hasAny() && int64_t(player_->newest()) - player_->readFrame() / kBlock > 400) { StreamConfig c = cfg_; live_ = false; configure(c); ++restarts_; }
         if (live_ && cfg_.audio && (!audioOk_ || out_.failed()) && t - lastFix_ > 1000000) { lastFix_ = t; StreamConfig c = cfg_; live_ = false; configure(c); }
         if (t - lastReport_ > 500000) { lastReport_ = t; report(); }
     }
@@ -119,7 +121,7 @@ private:
         } else gapSince_ = 0;
         int64_t f, at, cap;
         if (t - lastStamp_ > 20000 && audioOk_ && out_.timestamp(f, at)) {
-            lastStamp_ = t;
+            lastStamp_ = t; outLag_.add((p.outFrames() - f) * 1000000 / kRate - (t - at));   // son déjà remis à la sortie, pas encore entendu
             if (p.captureAt(f, &cap)) { if (locked_ && sync_) { avgErr_ = sync_->positionUs(at) - cap; sync_->audioClock(cap, at); } if (clock_.ready()) aTotal_.add(clock_.toRemote(at) - cap); heardCap_ = cap; heardAt_ = at; }
         }
     }
@@ -154,6 +156,7 @@ private:
         if (as_.untilUs() != INT64_MIN) s.videoUntil(as_.untilUs());
         if (firstCap_ != INT64_MIN && p.firstMissing() > 0 && p.has(p.firstMissing() - 1)) s.audioUntil(firstCap_, p.captureOf(p.firstMissing() - 1) + kBlockUs);
         s.setDecodeLead(decT_.v.size() < 10 ? 25000 : decT_.at(0.99) + 4000);
+        if (auto_) tune(t);
         Step q; s.poll(t, q);
         if (q.pauseAudio) p.play(false);
         if (q.skip) p.skipTo(q.skipToUs);
@@ -168,6 +171,21 @@ private:
             else { const bool again = i.at == INT64_MAX; i.verb = Show; i.at = d.atUs; if (again && i.done) s.frameDecoded(d.id, t); }
         }
         for (auto it = info_.begin(); it != info_.end();) { Info i = it->second; const uint32_t id = it->first; ++it; if (i.verb == Show && i.done && i.at != INT64_MAX && i.at - t < 20000) present(id, i, std::max(i.at, t)); }
+    }
+    // Réserve automatique : chemin audio réel + pire creux d'arrivée des 10 dernières secondes + marge.
+    // La marge grandit après un arrêt commun et se réduit lentement ensuite.
+    void tune(int64_t t) {
+        Synchronizer& s = *sync_; const int64_t r = s.reserveUs(t); if (r >= 0) { dipMin_ = std::min(dipMin_, r); dipSum_ += r; ++dipN_; }
+        const int st = s.counters().stalls; if (st != stallsSeen_) { stallsSeen_ = st; margin_ = std::min<int64_t>(margin_ + 15000, 120000); lastStall_ = t; reach_ = std::max(reach_, 20000 + margin_); }
+        if (!tuneAt_) tuneAt_ = t;
+        if (t - tuneAt_ < 5000000) return;
+        tuneAt_ = t;
+        if (dipN_ > 100 && outLag_.v.size() > 20) {
+            const int64_t dip = dipSum_ / dipN_ - dipMin_; reach_ = std::max(dip, reach_ - 4000); const int64_t lag = outLag_.at(0.95);
+            if (t - lastStall_ > 60000000 && margin_ > 8000) margin_ -= 500;
+            s.setReserve(lag + reach_ + margin_, lag + 3000);
+        }
+        dipMin_ = INT64_MAX; dipSum_ = dipN_ = 0;
     }
     void present(uint32_t id, const Info& i, int64_t at) {
         const int64_t cap = i.cap; info_.erase(id); dec_.show(id, at); ++shown_;
@@ -189,7 +207,11 @@ private:
     VideoDecoder& dec_; AudioOut& out_; Udp udp_; Peer from_, peer_; uint8_t buf_[2048]; Bytes plain_; std::atomic<int> cmd_{0}, gain_{256};
     std::mutex sm_; Status st_; StreamConfig cfg_; bool live_ = false, locked_ = false, audioOk_ = false, videoOk_ = false, realTime_ = false;
     Assembler as_; std::deque<Frame> wait_; std::map<uint32_t, Info> info_; std::map<uint32_t, int64_t> shownCap_; std::unique_ptr<Synchronizer> sync_; std::unique_ptr<Player> player_ = std::make_unique<Player>(); ClockEstimator clock_;
-    Window rtt_, decT_, total_, aTotal_; Report rep_; uint32_t shown_ = 0, dropped_ = 0, gapAt_ = 0; int pings_ = 0;
+public:
+    int restarts_ = 0;   // reprises forcées, pour les essais
+private:
+    bool auto_ = false; int64_t margin_ = 8000, dipMin_ = 0, dipSum_ = 0, dipN_ = 0, tuneAt_ = 0, lastStall_ = 0, reach_ = 40000; int stallsSeen_ = 0;
+    Window rtt_, decT_, total_, aTotal_, outLag_; Report rep_; uint32_t shown_ = 0, dropped_ = 0, gapAt_ = 0; int pings_ = 0;
     int64_t firstCap_ = INT64_MIN, gapSince_ = 0, lastStamp_ = 0, lastKey_ = 0, lastFix_ = 0, lastReport_ = 0, lastStatus_ = 0, nextPing_ = 0, err_ = 0, avgErr_ = 0, heardCap_ = 0, heardAt_ = 0;
 };
 }  // namespace tvson

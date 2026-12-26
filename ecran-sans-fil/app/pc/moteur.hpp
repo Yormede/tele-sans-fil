@@ -7,11 +7,12 @@
 #include "../commun/udp.hpp"
 #include <memory>
 
-struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 180, offsetMs = 0; double simLoss = 0; };
+struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 0, offsetMs = 0; double simLoss = 0; bool nvidia = true, pattern = false; };
 struct EngineStatus { bool running = false, connected = false; std::string text, error, encoder, gpu; int kbps = 0; double encodeMs = 0, mbps = 0; tvson::Report tv; uint64_t sent = 0, resent = 0, frames = 0; std::string pairError; int pairing = 0; };
 
 class Engine {
 public:
+    std::atomic<bool> muteVideo{false};   // essais : le son part seul
     std::atomic<bool> simCut{false};   // essais : coupure du réseau simulée ici, sans toucher à la télé
     ~Engine() { stop(); }
 
@@ -111,13 +112,13 @@ private:
         timeEndPeriod(1); CoUninitialize();
     }
     void session(std::wstring dev) {
-        if (dev.empty()) for (auto& s : screens()) if (s.primary) dev = s.device;
-        Capture cap; cap.open(dev); Encoder enc; std::atomic<uint32_t> lastOut{UINT32_MAX}; int64_t encSum = 0, bytes = 0, n = 0, statAt = nowUs();
+        if (dev.empty() && !set_.pattern) for (auto& s : screens()) if (s.primary) dev = s.device;
+        Capture cap; if (set_.pattern) { UINT a = 0; cap.synthetic(a, set_.w, set_.h); } else cap.open(dev); Encoder enc; int drawn = 0; std::atomic<uint32_t> lastOut{UINT32_MAX}; int64_t encSum = 0, bytes = 0, n = 0, statAt = nowUs();
         int w = set_.w, h = set_.h; if (set_.kind == Settings::Mirror && cap.h < h) { h = cap.h & ~1; w = (h * 16 / 9) & ~1; }
         std::mutex om;
-        enc.open(cap, w, h, set_.fps, kbps_, [&](const Encoded& e) {
+        enc.openBest(cap, w, h, set_.fps, kbps_, set_.nvidia, [&](const Encoded& e) {
             const uint32_t id = frameId_++; const int64_t t = nowUs(); int k = 0; const int64_t t0 = t;
-            if (up_) tvson::splitVideo(id, e.captureUs, e.key, e.data, e.size, [&](const tvson::Bytes& b) { say(b); if (++k % 16 == 0) while (nowUs() - t0 < k * 1400ll * 8 / 500) YieldProcessor(); });   // étalé à 500 Mbit/s
+            if (up_) tvson::splitVideo(id, e.captureUs, e.key, e.data, e.size, [&](const tvson::Bytes& b) { if (muteVideo) return; say(b); if (++k % 16 == 0) while (nowUs() - t0 < k * 1400ll * 8 / 500) YieldProcessor(); });   // étalé à 500 Mbit/s
             lastOut = id; std::lock_guard<std::mutex> l(om); encSum += t - e.startUs; bytes += int64_t(e.size); ++n;
         });
         { std::lock_guard<std::mutex> l(cm_); cfg_ = base(); cfg_.codec = enc.hevc ? 0 : 1; cfg_.w = uint16_t(enc.w); cfg_.h = uint16_t(enc.h); cfg_.gen = ++gen_; }
@@ -125,7 +126,7 @@ private:
         keyWanted_ = true; const int64_t period = 1000000 / set_.fps; int64_t due = nowUs(), stamp = 0, markAt = 0; int refine = 0, rate = kbps_; bool pending = false, any = false;
         while (streaming_) {
             int64_t t = nowUs(), c = 0; const UINT ms = UINT(std::max<int64_t>(0, std::min<int64_t>(period, pending ? due - t : period)) / 1000);
-            const auto g = cap.next(ms, c); if (g == Capture::Got::Lost || enc.failed()) break;
+            auto g = Capture::Got::Same; if (set_.pattern) { if (!up_) { Sleep(5); due = nowUs(); continue; } while (nowUs() < due) Sleep(1); cap.paint(drawn++); c = nowUs(); g = Capture::Got::New; } else g = cap.next(ms, c); if (g == Capture::Got::Lost || enc.failed()) break;
             if (g == Capture::Got::New) { pending = any = true; stamp = c; refine = 12; }
             t = nowUs(); if (!any || !up_) continue;
             if (rate != kbps_) { rate = kbps_; enc.bitrate(rate); }

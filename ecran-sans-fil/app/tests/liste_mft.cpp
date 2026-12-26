@@ -1,0 +1,4 @@
+#include "../pc/video.hpp"
+#include <cstdio>
+int main() { CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION); for (int hv = 0; hv < 2; ++hv) { MFT_REGISTER_TYPE_INFO o{MFMediaType_Video, hv ? MFVideoFormat_HEVC : MFVideoFormat_H264}; IMFActivate** l = nullptr; UINT32 n = 0; MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL, nullptr, &o, &l, &n);
+ for (UINT32 i = 0; i < n; ++i) { wchar_t* s = nullptr; UINT32 k = 0; l[i]->GetAllocatedString(MFT_FRIENDLY_NAME_Attribute, &s, &k); wchar_t vd[64] = L"-"; l[i]->GetString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, vd, 64, &k); UINT32 fl = 0; l[i]->GetUINT32(MF_TRANSFORM_FLAGS_Attribute, &fl); ComPtr<IMFTransform> t; HRESULT r = l[i]->ActivateObject(IID_PPV_ARGS(&t)); printf("%s %ls vendeur %ls drapeaux %u activation 0x%08lX\n", hv ? "HEVC" : "H264", s ? s : L"?", vd, fl, (unsigned long)r); } } }

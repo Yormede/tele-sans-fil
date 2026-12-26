@@ -1,6 +1,6 @@
 # Code tiers
 
-Le dépôt ne contient pas de bibliothèque tierce, sauf le lanceur Gradle de `zappette` (voir plus bas). Le module `ecran-sans-fil/synchro` n'utilise que la bibliothèque standard C++.
+Le dépôt ne contient pas de bibliothèque tierce, sauf le lanceur Gradle de `zappette` et l'en-tête NVENC de `ecran-sans-fil` (voir plus bas). Le module `ecran-sans-fil/synchro` n'utilise que la bibliothèque standard C++.
 
 Tout code repris plus tard sera listé ici avec son auteur, sa licence et son adresse d'origine. Le code sous GPL n'est pas accepté dans ce dépôt, qui est sous licence MIT.
 
@@ -43,6 +43,7 @@ Textes : [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0), [MIT](https:
 ## Écran sans fil (`ecran-sans-fil/app`)
 
 - **OpenSSL** (Apache-2.0) : lié à l'application Google TV à la compilation, non inclus ici.
+- **nvEncodeAPI.h**, Copyright (c) 2010-2026 NVIDIA Corporation (MIT, texte en tête du fichier) : `pc/tiers/nvEncodeAPI.h`, pris dans https://github.com/FFmpeg/nv-codec-headers. La bibliothèque NVENC elle-même vient du pilote de la carte.
 - **Parsec Virtual Display Driver** : pilote de Parsec, à installer à part, non inclus ni redistribué. Sans lui, seuls les modes Copie et Haut-parleur fonctionnent.
 - **parsec-vdd**, https://github.com/nomi-san/parsec-vdd : `pc/ecran_virtuel.hpp` reprend l'interface du pilote décrite par ce projet, sous la licence suivante.
 
