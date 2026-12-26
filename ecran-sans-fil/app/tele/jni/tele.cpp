@@ -53,18 +53,21 @@ private:
     Post post_ = nullptr; Index index_ = nullptr; At present_ = nullptr, limit_ = nullptr; AChoreographer* ch_ = nullptr; std::mutex m_; int64_t shown_ = 0, deadline_ = 0, seen_ = 0; std::atomic<bool> run_{false}; std::thread th_;
 };
 
+#include "essai_file.hpp"
 static std::atomic<int> testBlock{0}, testHeal{1};   // essais : plus rien ne sort après testBlock secondes, jusqu'à la testHeal-ième relance
 class CodecDecoder : public VideoDecoder {
 public:
     explicit CodecDecoder(ANativeWindow* w) : win_(w), wake_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
     ~CodecDecoder() override { close(); if (wake_ >= 0) ::close(wake_); }
     void window(ANativeWindow* w) { win_ = w; }   // décodeur fermé seulement
+    void hdr10(const uint8_t* m) override { hdr_ = m; if (m) std::memcpy(meta_, m, sizeof meta_); }
     bool configure(int codec, int w, int h, int fps) override {
         close(); if (!win_) return false; if (stuck() && ++opens_ >= testHeal) testBlock = 0; if (!born_) born_ = clockUs(); const char* mime = codec ? "video/avc" : "video/hevc";
         c_ = AMediaCodec_createDecoderByType(mime); if (!c_) { LOG("pas de décodeur %s", mime); return false; }
         AMediaFormat* f = AMediaFormat_new(); AMediaFormat_setString(f, "mime", mime); AMediaFormat_setInt32(f, "width", w); AMediaFormat_setInt32(f, "height", h); AMediaFormat_setInt32(f, "frame-rate", fps);
         AMediaFormat_setInt32(f, "low-latency", 1); AMediaFormat_setInt32(f, "priority", 0); AMediaFormat_setInt32(f, "max-input-size", 4 << 20);
-        AMediaFormat_setInt32(f, "color-standard", 1); AMediaFormat_setInt32(f, "color-transfer", 3); AMediaFormat_setInt32(f, "color-range", 2);
+        AMediaFormat_setInt32(f, "color-standard", hdr_ ? 6 : 1); AMediaFormat_setInt32(f, "color-transfer", hdr_ ? 6 : 3); AMediaFormat_setInt32(f, "color-range", 2);
+        if (hdr_) { AMediaFormat_setBuffer(f, "hdr-static-info", meta_, sizeof meta_); AMediaFormat_setInt32(f, "profile", 0x1000); }   // HEVCProfileMain10HDR10
         using Rate = int32_t (*)(ANativeWindow*, float, int8_t);
         static const Rate rate = [] { void* l = dlopen("libnativewindow.so", RTLD_NOW); return l ? reinterpret_cast<Rate>(dlsym(l, "ANativeWindow_setFrameRate")) : nullptr; }();   // Android 11 et plus
         if (rate) rate(win_, float(fps), 0);
@@ -80,7 +83,7 @@ public:
         media_status_t r = AMediaCodec_configure(c_, f, win_, nullptr, 0); AMediaFormat_delete(f);
         if (r == AMEDIA_OK && set) set(c_, [](AMediaCodec*, void* u, int64_t pts, int64_t ns) { auto* d = static_cast<CodecDecoder*>(u); std::lock_guard<std::mutex> l(d->rm_); if (d->rq_.size() < 200) d->rq_.push_back({uint32_t(pts / 1000), ns / 1000}); }, this);
         if (r == AMEDIA_OK) r = AMediaCodec_start(c_);
-        char* n = nullptr; if (AMediaCodec_getName(c_, &n) == AMEDIA_OK && n) { LOG("décodeur %s, %dx%d, état %d", n, w, h, int(r)); AMediaCodec_releaseName(c_, n); }
+        char* n = nullptr; if (AMediaCodec_getName(c_, &n) == AMEDIA_OK && n) { LOG("décodeur %s, %dx%d%s, état %d", n, w, h, hdr_ ? " HDR10" : "", int(r)); AMediaCodec_releaseName(c_, n); }
         if (r != AMEDIA_OK) bad_ = true;
         return !bad_;
     }
@@ -96,7 +99,7 @@ public:
         std::lock_guard<std::mutex> l(rm_); if (out_.empty()) return false;
         id = out_.front().first; held_[id] = out_.front().second; out_.pop_front(); return true;
     }
-    void show(uint32_t id, int64_t at) override { auto h = held_.find(id); if (h == held_.end()) return; if (at > clockUs() + 500) AMediaCodec_releaseOutputBufferAtTime(c_, h->second, at * 1000); else AMediaCodec_releaseOutputBuffer(c_, h->second, true); held_.erase(h); }
+    void show(uint32_t id, int64_t at) override { auto h = held_.find(id); if (h == held_.end()) return; if (QueueTrial::frame()) { drop(id); return; } if (at > clockUs() + 500 && !QueueTrial::now) AMediaCodec_releaseOutputBufferAtTime(c_, h->second, at * 1000); else AMediaCodec_releaseOutputBuffer(c_, h->second, true); held_.erase(h); }
     void drop(uint32_t id) override { auto h = held_.find(id); if (h == held_.end()) return; AMediaCodec_releaseOutputBuffer(c_, h->second, false); held_.erase(h); }
     bool rendered(uint32_t& id, int64_t& at) override { std::lock_guard<std::mutex> l(rm_); if (rq_.empty()) return false; id = rq_.front().first; at = rq_.front().second; rq_.pop_front(); return true; }
     int64_t expectedAt(int64_t t) override { return vsync_.expectedAt(t); }
@@ -106,7 +109,7 @@ public:
     void close() override { if (c_) { AMediaCodec_stop(c_); AMediaCodec_delete(c_); c_ = nullptr; } held_.clear(); std::lock_guard<std::mutex> l(rm_); rq_.clear(); in_.clear(); out_.clear(); bad_ = false; }
 private:
     bool stuck() const { const int b = testBlock; return b && born_ && clockUs() - born_ > b * 1000000ll; }
-    int64_t born_ = 0; int opens_ = 0;
+    bool hdr_ = false; uint8_t meta_[25]{}; int64_t born_ = 0; int opens_ = 0;
     void wake() { const uint64_t one = 1; (void)!write(wake_, &one, sizeof one); }
     DisplayClock vsync_; ANativeWindow* win_; const int wake_; std::deque<size_t> in_; std::deque<std::pair<uint32_t, size_t>> out_; AMediaCodec* c_ = nullptr; std::map<uint32_t, size_t> held_; std::mutex rm_; std::deque<std::pair<uint32_t, int64_t>> rq_; std::atomic<bool> bad_{false};
 };
@@ -150,6 +153,11 @@ struct App {
     std::mutex m; std::condition_variable cv; std::function<void()> job; std::atomic<bool> has{false};
     std::atomic<int> shown{1}; ANativeWindow* win; CodecDecoder dec; Speaker spk; Receiver rx; std::atomic<bool> run{true}; std::thread th; explicit App(ANativeWindow* w) : win(w), dec(w), rx(dec, spk) {} };
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_sound(JNIEnv*, jclass, jint u, jint c, jint b, jint p, jint x) { opt = {u, c, b, p, x}; }
+extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_testQueue(JNIEnv* e, jclass, jobject control, jint layer, jint skip, jint now) {
+    QueueTrial::layer = layer; QueueTrial::skip = skip; QueueTrial::now = now; if (!layer) return;
+    using From = ASurfaceControl* (*)(JNIEnv*, jobject); static const From from = reinterpret_cast<From>(dlsym(dlopen("libandroid.so", RTLD_NOW), "ASurfaceControl_fromJava"));   // Android 14 et plus
+    ASurfaceControl* p = control && from ? from(e, control) : nullptr; LOG("essai de file : couche %d %s", int(layer), QueueTrial::open(p) ? "ouverte" : "refusée"); if (p) ASurfaceControl_release(p);
+}
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_testBlock(JNIEnv*, jclass, jint s, jint h) { testHeal = h; testBlock = s; }
 // Relevés donnés par Java : retard du fil d'écran, Wi-Fi, chaleur.
 static std::atomic<int> uiLate{0}, wifiDbm{0}, wifiMbps{0}, wifiMhz{0}, heat{-1};
@@ -166,6 +174,7 @@ extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_not
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_journal(JNIEnv* e, jclass, jstring s) { const char* c = e->GetStringUTFChars(s, nullptr); journalDir = c; e->ReleaseStringUTFChars(s, c); }
 static App* g = nullptr;   // touché seulement par le fil de l'écran
 
+static std::atomic<int> tvCaps{0};
 static void saveKeys(const std::string& path, const std::vector<Key>& v) { const std::string t = path + ".tmp"; if (FILE* f = fopen(t.c_str(), "wb")) { for (const Key& k : v) fwrite(k.data(), 1, 32, f); const bool ok = fclose(f) == 0; if (ok) rename(t.c_str(), path.c_str()); } }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_fr_telesansfil_recepteur_MainActivity_start(JNIEnv* e, jclass, jobject surface, jstring dir, jstring name) {
@@ -176,13 +185,14 @@ extern "C" JNIEXPORT jboolean JNICALL Java_fr_telesansfil_recepteur_MainActivity
     if (FILE* f = fopen(path.c_str(), "rb")) { Key k; while (fread(k.data(), 1, 32, f) == 32) a->rx.link.known.push_back(k); fclose(f); }
     a->rx.onNewKey = [a, path](const Key&) { auto& v = a->rx.link.known; if (v.size() > 8) v.erase(v.begin()); saveKeys(path, v); };
     if (!a->rx.open()) { LOG("port occupé"); ANativeWindow_release(w); delete a; return JNI_FALSE; }
-    a->th = std::thread([a] { setpriority(0, 0, -8); int64_t next = 0; while (a->run) { a->jobs(); a->rx.step(clockUs, 1); const int64_t t = clockUs(); if (t > next) { next = t + 10000000; const std::string s = a->rx.tuning(); if (!s.empty()) LOG("%s ; relances %d", s.c_str(), a->rx.unblocks_); } } }); g = a;
+    a->th = std::thread([a] { setpriority(0, 0, -8); int64_t next = 0; while (a->run) { a->jobs(); a->rx.step(clockUs, 1); const int64_t t = clockUs(); if (t > next) { next = t + 10000000; const std::string s = a->rx.tuning(); if (!s.empty()) LOG("%s ; relances %d", s.c_str(), a->rx.unblocks_); } } }); g = a; a->rx.caps = tvCaps.load();
     if (!journalDir.empty()) { auto b = std::make_shared<Before>(); *b = {}; b->at = clockUs(); journal.start(journalDir + "/journal", [a, b] { return traceLine(a, *b); }); }
     return JNI_TRUE;
 }
+extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_caps(JNIEnv*, jclass, jint c) { tvCaps = c; if (g) g->rx.caps = c; }
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_stop(JNIEnv*, jclass) {
     if (!g) return;
-    LOG("arrêt"); journal.stop(); g->rx.userLeave(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); g->run = false; g->th.join(); g->spk.close(); g->dec.close(); if (g->win) ANativeWindow_release(g->win); delete g; g = nullptr;
+    LOG("arrêt"); QueueTrial::close(); journal.stop(); g->rx.userLeave(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); g->run = false; g->th.join(); g->spk.close(); g->dec.close(); if (g->win) ANativeWindow_release(g->win); delete g; g = nullptr;
 }
 // La surface disparaît : on lâche le décodeur tout de suite, mais la liaison avec le PC reste ouverte.
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_detach(JNIEnv*, jclass) { if (!g || !g->win) return; g->shown = 0; g->call([] { g->rx.detach(); g->dec.window(nullptr); }); ANativeWindow_release(g->win); g->win = nullptr; LOG("surface perdue"); }
@@ -199,10 +209,13 @@ extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_mea
 }
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_testSound(JNIEnv*, jclass, jint ms) { if (g) g->rx.testSound(ms); }
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_command(JNIEnv*, jclass, jint c) { if (g) { if (c == 1) g->rx.userAccept(); else if (c == 2) g->rx.userRefuse(); else if (c == 3) g->rx.userStop(); else if (c == 5) g->rx.userNoSound(); else if (c > 10) g->rx.hint(tvson::Receiver::Hint(c - 10)); } }
+extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_wish(JNIEnv*, jclass, jint mode, jint sync, jint hdr, jint volume, jint go) { if (g) { tvson::Home h; h.mode = uint8_t(mode); h.sync = uint8_t(sync); h.hdr = uint8_t(hdr); h.volume = uint8_t(volume); h.extra = uint8_t(go); g->rx.wish(h); } }
 extern "C" JNIEXPORT jobjectArray JNICALL Java_fr_telesansfil_recepteur_MainActivity_status(JNIEnv* e, jclass) {
     Receiver::Status s; if (g) s = g->rx.status(); const Report& r = s.report; char t[700]; static const char* names[] = {"attente", "réserve", "lecture"};
     std::snprintf(t, sizeof t, "%dx%d %s   %s\nlatence image %.0f ms (p99 %.0f)   son %.0f ms\ndécodage %.1f ms (p99 %.1f)   aller-retour réseau %.1f ms\nimages %u   jetées %u   arrêts communs %u\npaquets perdus %u   récupérés %u   abandonnés %u\nécart image/son %.0f ms   état %s", s.cfg.w, s.cfg.h, s.cfg.codec ? "H.264" : "HEVC", s.cfg.locked ? "verrouillé" : "rapide",
         r.totalP50 / 10., r.totalP99 / 10., r.audioTotal / 10., r.decodeP50 / 10., r.decodeP99 / 10., r.rtt / 10., r.shown, r.dropped, r.stalls, r.missing, r.recovered, r.abandoned, r.avError / 10., names[r.state < 3 ? r.state : 0]);
-    const std::string v[] = {s.connected ? "1" : "0", std::to_string(s.pairing), s.code, s.pc, s.configured && s.cfg.video ? "1" : "0", s.configured && s.cfg.audio ? "1" : "0", s.cfg.locked ? "1" : "0", t, std::to_string(s.blocked), s.waiting ? "1" : "0", s.lost ? "1" : "0", std::to_string(s.silentUs / 1000), std::to_string(s.soundLostUs / 1000), s.noSound ? "1" : "0", s.flowing ? "1" : "0"};
+    const std::string v[] = {s.connected ? "1" : "0", std::to_string(s.pairing), s.code, s.pc, s.configured && s.cfg.video ? "1" : "0", s.configured && s.cfg.audio ? "1" : "0", s.cfg.locked ? "1" : "0", t, std::to_string(s.blocked), s.waiting ? "1" : "0", s.lost ? "1" : "0", std::to_string(s.silentUs / 1000), std::to_string(s.soundLostUs / 1000), s.noSound ? "1" : "0", s.flowing ? "1" : "0",
+        s.connected && s.homeAt ? std::to_string(s.home.mode) + ";" + std::to_string(s.home.sync) + ";" + std::to_string(s.home.hdr) + ";" + std::to_string(s.home.volume) + ";" + std::to_string(s.home.extra) : "",
+        s.configured && r.totalP50 ? std::to_string(s.cfg.w) + ";" + std::to_string(s.cfg.h) + ";" + std::to_string(s.cfg.fps) + ";" + std::to_string(r.totalP50 / 10) + ";" + std::to_string(r.audioTotal / 10) : ""};
     const jsize n = jsize(std::size(v)); jobjectArray a = e->NewObjectArray(n, e->FindClass("java/lang/String"), nullptr); for (jsize i = 0; i < n; ++i) { jstring j = e->NewStringUTF(v[i].c_str()); e->SetObjectArrayElement(a, i, j); e->DeleteLocalRef(j); } return a;
 }

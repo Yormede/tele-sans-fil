@@ -63,7 +63,7 @@ struct Step {
     int count = 0;                    // toute image absente de la liste garde sa dernière décision
 };
 
-struct Counters { int stalls = 0, decodeStalls = 0, lateFrames = 0, cancels = 0, reschedules = 0; };
+struct Counters { int64_t lastAudio = 0, lastVideo = 0, lastLow = 0;   /* avance du son et de l'image au dernier arrêt, et seuil */ int stalls = 0, decodeStalls = 0, lateFrames = 0, cancels = 0, reschedules = 0; };
 
 class Synchronizer {
 public:
@@ -190,6 +190,7 @@ private:
     }
     void pause(int64_t nowUs, Step& s) {
         // Départ encore en attente : aucun son n'est parti, la position ne bouge plus.
+        k_.lastAudio = audioEnd_ - positionUs(nowUs); k_.lastVideo = videoEnd_ + c_.offsetUs - positionUs(nowUs); k_.lastLow = c_.lowWaterUs;
         frozen_ = armed_ ? anchorPts_ : positionUs(nowUs) + (nowUs < startLocal_ ? 0 : c_.drainUs);
         s.pauseAudio = !armed_;
         armed_ = false;

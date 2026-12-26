@@ -7,30 +7,38 @@
 #include <map>
 
 namespace tvson {
-enum Kind : uint8_t { kVideo = 1, kVideoMark, kAudio, kConfig, kPong, kBye,  /* télé vers PC */ kPing = 32, kNack, kKeyRequest, kReport, kByeTv, kHint /* la télé demande au PC d'écrire dans l'image */, kPad = 60 /* remplissage, ignoré */ };
+enum Kind : uint8_t { kVideo = 1, kVideoMark, kAudio, kConfig, kPong, kBye, kHome /* réglages du PC, pour l'accueil de la télé */,  /* télé vers PC */ kPing = 32, kNack, kKeyRequest, kReport, kByeTv, kHint /* la télé demande au PC d'écrire dans l'image */, kWish /* choix fait sur l'accueil de la télé */, kPad = 60 /* remplissage, ignoré */ };
 enum VideoFlags : uint8_t { kFlagKey = 1 };
 
-struct StreamConfig { uint32_t gen = 0; bool video = false, audio = false, locked = true, overlay = false; uint8_t codec = 0; /* 0 HEVC, 1 H.264 */ uint16_t w = 0, h = 0, fps = 60, volume = 100, reserveMs = 0; int16_t offsetMs = 0; };
+struct StreamConfig { uint32_t gen = 0; bool video = false, audio = false, locked = true, overlay = false, film = false /* réserve fixe : reserveMs s'ajoute au chemin du son mesuré au départ */; uint8_t codec = 0; /* 0 HEVC, 1 H.264 */ uint16_t w = 0, h = 0, fps = 60, volume = 100, reserveMs = 0; int16_t offsetMs = 0;
+    bool hdr = false; uint16_t maxNits = 0, minNits = 0 /* en 1/10000 */, maxCll = 0, maxFall = 0; };   // HDR10 : HEVC 10 bits, BT.2020, courbe PQ
 inline Bytes encode(const StreamConfig& c) {
-    Bytes b{kConfig}; put(b, c.gen); b.push_back(uint8_t(int(c.video) | int(c.audio) << 1 | int(c.locked) << 2 | int(c.overlay) << 3)); b.push_back(c.codec);
-    put(b, c.w); put(b, c.h); put(b, c.fps); put(b, c.volume); put(b, c.reserveMs); put(b, uint16_t(c.offsetMs)); return b;
+    Bytes b{kConfig}; put(b, c.gen); b.push_back(uint8_t(int(c.video) | int(c.audio) << 1 | int(c.locked) << 2 | int(c.overlay) << 3 | int(c.hdr) << 4 | int(c.film) << 5)); b.push_back(c.codec);
+    put(b, c.w); put(b, c.h); put(b, c.fps); put(b, c.volume); put(b, c.reserveMs); put(b, uint16_t(c.offsetMs)); if (c.hdr) for (uint16_t v : {c.maxNits, c.minNits, c.maxCll, c.maxFall}) put(b, v); return b;
 }
 inline bool decode(Reader r, StreamConfig& c) {
-    c.gen = r.get<uint32_t>(); const uint8_t f = r.get<uint8_t>(); c.video = f & 1; c.audio = f & 2; c.locked = f & 4; c.overlay = f & 8; c.codec = r.get<uint8_t>();
+    c.gen = r.get<uint32_t>(); const uint8_t f = r.get<uint8_t>(); c.video = f & 1; c.audio = f & 2; c.locked = f & 4; c.overlay = f & 8; c.film = (f & 32) && c.locked; c.codec = r.get<uint8_t>();
     c.w = r.get<uint16_t>(); c.h = r.get<uint16_t>(); c.fps = r.get<uint16_t>(); c.volume = r.get<uint16_t>(); c.reserveMs = r.get<uint16_t>(); c.offsetMs = int16_t(r.get<uint16_t>());
-    return r.ok && c.codec <= 1 && (!c.video || (c.w >= 64 && c.h >= 64 && c.w <= 4096 && c.h <= 2304 && c.fps >= 1 && c.fps <= 240)) && c.volume <= 100 && (c.reserveMs == 0 /* automatique */ || (c.reserveMs >= 100 && c.reserveMs <= 1000));
+    c.hdr = f & 16; if (c.hdr) for (uint16_t* v : {&c.maxNits, &c.minNits, &c.maxCll, &c.maxFall}) *v = r.get<uint16_t>();
+    return r.ok && c.codec <= 1 && !(c.hdr && c.codec) && (!c.video || (c.w >= 64 && c.h >= 64 && c.w <= 4096 && c.h <= 2304 && c.fps >= 1 && c.fps <= 240)) && c.volume <= 100 && (c.reserveMs == 0 /* automatique */ || (c.reserveMs >= 100 && c.reserveMs <= 1000));
 }
+// Accueil de la télé, hors diffusion. Le PC envoie ses réglages ; la télé renvoie les mêmes champs avec le choix fait à la télécommande.
+struct Home { uint8_t mode = 0 /* 0 deuxième écran, 1 copie, 2 haut-parleur */, sync = 1 /* 0 rapide, 1 verrouillés, 2 film */, hdr = 0 /* 0 non, 1 oui, 2 indisponible */, volume = 80, extra = 0 /* du PC : 1 Jarvis installé ; de la télé : 1 démarrer */; };
+inline Bytes encode(Kind k, const Home& h) { return Bytes{uint8_t(k), h.mode, h.sync, h.hdr, h.volume, h.extra}; }
+inline bool decode(Reader r, Home& h) { h.mode = r.get<uint8_t>(); h.sync = r.get<uint8_t>(); h.hdr = r.get<uint8_t>(); h.volume = r.get<uint8_t>(); h.extra = r.get<uint8_t>(); return r.ok && h.mode < 3 && h.sync < 3 && h.hdr < 3 && h.volume <= 100; }
 // Mesures de la télé, envoyées deux fois par seconde. Durées en dixièmes de ms.
 struct Report {
     uint32_t gen = 0, shown = 0, dropped = 0, missing = 0, recovered = 0, abandoned = 0, stalls = 0, underruns = 0;
     uint16_t rtt = 0, decodeP50 = 0, decodeP99 = 0, totalP50 = 0, totalP99 = 0, audioOut = 0, audioTotal = 0; int16_t avError = 0; uint8_t state = 0;
     int16_t shiftUs = 0; uint32_t periodNs = 0;   // calage de l'envoi, voir phase.hpp
+    uint16_t reach = 0, fill = 0, hold = 0, show = 0;   // médianes : capture vers premier paquet, premier vers dernier paquet, attente avant décodage, décodée vers affichée
+    uint8_t caps = 0;      // ce que la télé accepte : 1 HDR10
     uint8_t blocked = 0;   // 0 tout va bien, 1 la télé relance son affichage, 2 l'affichage reste bloqué
 };
 inline Bytes encode(const Report& r) {
     Bytes b{kReport}; for (uint32_t v : {r.gen, r.shown, r.dropped, r.missing, r.recovered, r.abandoned, r.stalls, r.underruns}) put(b, v);
     for (uint16_t v : {r.rtt, r.decodeP50, r.decodeP99, r.totalP50, r.totalP99, r.audioOut, r.audioTotal, uint16_t(r.avError)}) put(b, v);
-    b.push_back(r.state); put(b, uint16_t(r.shiftUs)); put(b, r.periodNs); b.push_back(r.blocked); return b;
+    b.push_back(r.state); put(b, uint16_t(r.shiftUs)); put(b, r.periodNs); b.push_back(r.blocked); for (uint16_t v : {r.reach, r.fill, r.hold, r.show}) put(b, v); b.push_back(r.caps); return b;
 }
 inline bool decode(Reader x, Report& r) {
     for (uint32_t* v : {&r.gen, &r.shown, &r.dropped, &r.missing, &r.recovered, &r.abandoned, &r.stalls, &r.underruns}) *v = x.get<uint32_t>();
@@ -38,6 +46,8 @@ inline bool decode(Reader x, Report& r) {
     r.avError = int16_t(x.get<uint16_t>()); r.state = x.get<uint8_t>(); if (!x.ok) return false;
     if (x.n >= 6) { r.shiftUs = int16_t(x.get<uint16_t>()); r.periodNs = x.get<uint32_t>(); }   // absent des versions plus anciennes
     if (x.n >= 1) r.blocked = x.get<uint8_t>();
+    if (x.n >= 8) for (uint16_t* v : {&r.reach, &r.fill, &r.hold, &r.show}) *v = x.get<uint16_t>();
+    if (x.n >= 1) r.caps = x.get<uint8_t>();
     return true;
 }
 

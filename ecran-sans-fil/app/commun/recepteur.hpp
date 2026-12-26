@@ -14,6 +14,7 @@ namespace tvson {
 class VideoDecoder {   // remplaçable : MediaCodec aujourd'hui, un autre moteur demain
 public:
     virtual ~VideoDecoder() = default;
+    virtual void hdr10(const uint8_t*) {}   // données HDR10 de la prochaine ouverture, 25 octets (CTA-861.3), ou nullptr en image normale
     virtual bool configure(int codec, int w, int h, int fps) = 0;
     virtual bool feed(uint32_t id, const Bytes& data, bool key) = 0;     // false : occupé, réessayer
     virtual bool output(uint32_t& id) = 0;                               // image décodée, gardée par le décodeur
@@ -27,13 +28,14 @@ public:
 };
 inline uint16_t tenth(int64_t us) { return uint16_t(us < 0 ? 0 : us > 6500000 ? 65000 : us / 100); }
 struct Window {   // derniers temps mesurés
-    std::vector<int64_t> v; size_t n = 0; void add(int64_t x) { if (v.size() < 240) v.push_back(x); else v[n++ % 240] = x; }
+    std::vector<int64_t> v; size_t n = 0, cap = 240; void add(int64_t x) { if (v.size() < cap) v.push_back(x); else v[n++ % cap] = x; }
     int64_t at(double q) const { if (v.empty()) return 0; auto c = v; const size_t k = size_t(double(c.size() - 1) * q); std::nth_element(c.begin(), c.begin() + long(k), c.end()); return c[k]; } void clear() { v.clear(); n = 0; }
 };
 
 class Receiver {
 public:
-    struct Status { bool connected = false; int pairing = 0; std::string code, pc; int blocked = 0; bool waiting = false, lost = false; int64_t silentUs = 0, soundLostUs = 0; bool noSound = false, flowing = false; StreamConfig cfg; Report report; bool configured = false; };
+    std::atomic<int> caps{0};   // voir Report::caps, rempli par l'appli
+    struct Status { bool connected = false; int pairing = 0; std::string code, pc; int blocked = 0; bool waiting = false, lost = false; int64_t silentUs = 0, soundLostUs = 0; bool noSound = false, flowing = false; StreamConfig cfg; Report report; bool configured = false; Home home; int64_t homeAt = 0; };
     TvLink link;
     std::function<void(const Key&)> onNewKey;
 
@@ -49,6 +51,7 @@ public:
     enum Hint { Ok = 1, Back, SoundGone, Left, Right, Up, Down };
     // Rien n'est dessiné par-dessus une vidéo qui défile : sur certaines télés, cela arrête tout l'affichage. Le PC l'écrit dans l'image.
     void hint(Hint h) { cmd_ = 10 + int(h); }
+    void wish(const Home& h) { std::lock_guard<std::mutex> l(sm_); wish_ = h; wishes_ = 3; }   // choix fait sur l'accueil
     // Une demande vieille n'est plus bonne : si l'écran de la télé était arrêté, l'utilisateur a pu quitter l'appli entre-temps.
     Ask takeAsk(int64_t t) { const int a = ask_.exchange(0); return t - askAt_ < 1500000 ? Ask(a) : Nothing; }   // ce que l'écran doit faire pour débloquer l'image
     // La surface disparaît ou revient (fil du récepteur) : la liaison avec le PC reste ouverte.
@@ -74,16 +77,17 @@ public:
             if (!udp_.wait(0)) break;
         }
         const int64_t t = clock(); trace.beat = t; trace.stage = stage_; trace.gate = gate_; trace.inside = int(info_.size()); trace.dropped = dropped_;
+        { std::lock_guard<std::mutex> l(sm_); if (wishes_ && link.sec.up()) { --wishes_; say(encode(kWish, wish_)); } else wishes_ = 0; }
         const int c = cmd_.exchange(0); if (c > 10 && link.sec.up()) say(Bytes{kHint, uint8_t(c - 10)}); if (c == 5) { if (soundLost_) { noSound_ = true; out_.follow(true); } } else if (c == 3 && !link.sec.up() && had_) quit_ = true; if (c == 3 || c == 4) had_ = false; if (c == 1) link.accept(reply); else if (c == 2) link.refuse(); else if ((c == 3 || c == 4) && link.sec.up()) { say(Bytes{kByeTv, uint8_t(c == 4)}); link.sec.stop(); teardown(); }
         Key k; if (link.takeNewKey(k) && onNewKey) onNewKey(k);
         if (link.sec.up() && t - link.sec.lastRxUs() > 4000000) { link.sec.stop(); teardown(); }
         if (link.sec.up()) tick(t, clock);
-        if (t - lastStatus_ > 100000) { lastStatus_ = t; std::lock_guard<std::mutex> l(sm_); st_.connected = link.sec.up(); st_.pairing = int(link.pairing()); st_.code = link.code(); st_.pc = link.pcName(); st_.cfg = cfg_; st_.report = rep_; st_.configured = live_; st_.blocked = blocked_; st_.waiting = gate_ && !gateAgain_; st_.soundLostUs = soundLost_ ? t - soundLost_ : 0; st_.noSound = noSound_; st_.flowing = live_ && shownAt_ && t - shownAt_ < 600000; if (live_) had_ = true; st_.lost = had_ && !live_; st_.silentUs = link.sec.up() ? t - link.sec.lastRxUs() : 0; }
+        if (t - lastStatus_ > 100000) { lastStatus_ = t; std::lock_guard<std::mutex> l(sm_); st_.connected = link.sec.up(); if (!st_.connected || t - st_.homeAt > 5000000) st_.homeAt = 0; st_.pairing = int(link.pairing()); st_.code = link.code(); st_.pc = link.pcName(); st_.cfg = cfg_; st_.report = rep_; st_.configured = live_; st_.blocked = blocked_; st_.waiting = gate_ && !gateAgain_; st_.soundLostUs = soundLost_ ? t - soundLost_ : 0; st_.noSound = noSound_; st_.flowing = live_ && shownAt_ && t - shownAt_ < 600000; if (live_) had_ = true; st_.lost = had_ && !live_; st_.silentUs = link.sec.up() ? t - link.sec.lastRxUs() : 0; }
     }
 
 private:
     enum Verb { None, Show, Skip };
-    struct Info { int64_t cap = 0, ready = 0, fed = 0, done = 0, at = 0; Verb verb = None; };
+    struct Info { int64_t cap = 0, first = 0, ready = 0, fed = 0, done = 0, at = 0; Verb verb = None; };
 
     void say(const Bytes& b) { link.sec.send(b, [this](const uint8_t* d, size_t n) { udp_.send(peer_, d, n); }); }
     void message(const Bytes& p, int64_t t) {
@@ -95,6 +99,7 @@ private:
         case kAudio: { Block b; if (live_ && cfg_.audio && audioFrom(r, b)) { if (firstCap_ == INT64_MIN) firstCap_ = b.captureUs; player_->put(b); } break; }
         case kPong: { const int64_t t0 = r.get<int64_t>(), t1 = r.get<int64_t>(), t2 = r.get<int64_t>(); if (r.ok) { clock_.exchange(t0, t1, t2, t); rtt_.add(t - t0 - (t2 - t1)); } break; }
         case kConfig: { StreamConfig c; if (decode(r, c)) configure(c); break; }
+        case kHome: { Home h; if (decode(r, h)) { std::lock_guard<std::mutex> l(sm_); st_.home = h; st_.homeAt = t; } break; }
         case kBye: had_ = false; link.sec.stop(); teardown(); break;   // arrêt voulu ; sans lui, c'est une coupure
         default: break;
         }
@@ -103,21 +108,33 @@ private:
         ++trace.resets;
         if (held_) { cfg_ = c; return; }
         const StreamConfig o = cfg_; cfg_ = c; gain_ = float(std::pow(std::min<int>(c.volume, 100) / 100.0, 1.3));   // encore audible en bas : 20 % donne -18 dB
-        if (live_ && o.video == c.video && o.audio == c.audio && o.locked == c.locked && o.codec == c.codec && o.w == c.w && o.h == c.h && o.fps == c.fps && o.reserveMs == c.reserveMs && o.offsetMs == c.offsetMs) return;
-        const uint32_t g = c.gen; teardown(); cfg_.gen = g; live_ = true;
+        if (live_ && o.video == c.video && o.audio == c.audio && o.locked == c.locked && o.codec == c.codec && o.w == c.w && o.h == c.h && o.fps == c.fps && o.reserveMs == c.reserveMs && o.film == c.film && o.offsetMs == c.offsetMs && o.hdr == c.hdr) return;
+        const bool light = live_ && c.video && c.audio && o.video && o.audio && videoOk_ && audioOk_ && !dec_.failed() && o.codec == c.codec && o.w == c.w && o.h == c.h && o.fps == c.fps && o.hdr == c.hdr;   // seul le réglage du son et de l'image change
+        const uint32_t g = c.gen; if (!light) teardown(); cfg_.gen = g; live_ = true;
         locked_ = c.locked && c.video && c.audio;
-        Config k; k.targetUs = c.reserveMs ? c.reserveMs * 1000ll : 180000; k.lowWaterUs = std::min<int64_t>(92000, k.targetUs - 5000); k.drainUs = 85000; k.fresh = true; k.speedGain = 0.15e-6; auto_ = !c.reserveMs; margin_ = 8000; reach_ = 40000; outLag_.clear(); clearDips(); k.offsetUs = c.offsetMs * 1000ll; k.periodUs = 1000000 / 60;
-        syncCfg_ = k; sync_ = std::make_unique<Synchronizer>(Mode::Locked, k); gate(false); lastOut_ = 0; under_ = 0; fastAt_ = 0;
+        Config k; k.targetUs = c.reserveMs ? c.reserveMs * 1000ll + (c.film ? 130000 : 0) : 180000; k.lowWaterUs = std::min<int64_t>(92000, k.targetUs - 5000); k.drainUs = 85000; k.fresh = true; k.speedGain = 0.15e-6; auto_ = !c.reserveMs; margin_ = 8000; reach_ = 40000; floor_ = kFloor; outLag_.clear(); clearDips(); k.offsetUs = c.offsetMs * 1000ll; k.periodUs = 1000000 / 60;
+        syncCfg_ = k; if (light) { resync(); return; }
+        sync_ = std::make_unique<Synchronizer>(Mode::Locked, k); gate(false); lastOut_ = 0; under_ = 0; fastAt_ = 0;
         player_ = std::make_unique<Player>(locked_ ? Player::Drive::External : Player::Drive::Speaker, 40);
         soundLost_ = 0; noSound_ = false; out_.follow(!locked_);
         if (c.audio) audioOk_ = out_.open([this](int16_t* p, int n) { render(p, n); });
+        if (c.video) { uint8_t m[25]{}; const uint16_t k[12] = {34000, 16000, 13250, 34500, 7500, 3000, 15635, 16450, c.maxNits, c.minNits, c.maxCll, c.maxFall}; for (int i = 0; i < 12; ++i) { m[1 + 2 * i] = uint8_t(k[i]); m[2 + 2 * i] = uint8_t(k[i] >> 8); } dec_.hdr10(c.hdr ? m : nullptr); }
         if (c.video) videoOk_ = dec_.configure(c.codec, c.w, c.h, c.fps);
         lastReport_ = 0;   // dire tout de suite au PC que tout est ouvert
+    }
+    // Rapide, Verrouillés et Film : même décodeur, même flux. Seuls la réserve et le son repartent, avec l'image, du présent.
+    void resync() {
+        out_.close(); player_ = std::make_unique<Player>(locked_ ? Player::Drive::External : Player::Drive::Speaker, 40); firstCap_ = INT64_MIN; gapSince_ = 0; soundLost_ = 0; noSound_ = false; under_ = 0; fastAt_ = 0; heardAt_ = 0;
+        out_.follow(!locked_); audioOk_ = out_.open([this](int16_t* p, int n) { render(p, n); });
+        total_.clear(); aTotal_.clear(); hold_.clear(); show_.clear(); err_ = 0; avgErr_ = 0; phase_ = PhaseLock(); shownCap_.clear();
+        sync_ = std::make_unique<Synchronizer>(Mode::Locked, syncCfg_);
+        if (locked_) { gate(true); quick_ = true; } else { gate_ = false; for (auto it = info_.begin(); it != info_.end();) if (it->second.done) { dec_.drop(it->first); ++dropped_; it = info_.erase(it); } else { it->second.verb = None; ++it; } }
+        lastReport_ = 0;
     }
     void teardown() {
         if (audioOk_) out_.close();
         if (videoOk_) dec_.close();
-        audioOk_ = videoOk_ = live_ = false; as_ = Assembler(); wait_.clear(); info_.clear(); gate_ = false; firstCap_ = INT64_MIN; gapSince_ = 0; decT_.clear(); total_.clear(); aTotal_.clear(); err_ = 0; shown_ = dropped_ = 0; sync_.reset(); avgErr_ = 0; phase_ = PhaseLock(); shownCap_.clear();
+        audioOk_ = videoOk_ = live_ = false; as_ = Assembler(); wait_.clear(); info_.clear(); gate_ = false; firstCap_ = INT64_MIN; gapSince_ = 0; decT_.clear(); total_.clear(); reachT_.clear(); fill_.clear(); hold_.clear(); show_.clear(); aTotal_.clear(); err_ = 0; shown_ = dropped_ = 0; sync_.reset(); avgErr_ = 0; phase_ = PhaseLock(); shownCap_.clear();
     }
     void tick(int64_t t, int64_t (*clock)()) {
         if (t >= nextPing_) { nextPing_ = t + (pings_++ < 20 ? 30000 : 200000); Bytes b{kPing}; put(b, t); say(b); }
@@ -158,10 +175,11 @@ private:
         }
     }
     void video(int64_t t, int64_t (*clock)()) {
-        if (!videoOk_ || dec_.failed()) { if (t - lastFix_ > 500000) { lastFix_ = t; if (++fails_ > 3 && t - lastUnblock_ > 1000000) { fails_ = 0; stage_ = std::max(stage_, 1); unblock(t); } else { StreamConfig c = cfg_; live_ = false; configure(c); say(Bytes{kKeyRequest}); } } return; } if (outs_ > 5) fails_ = 0;
+        if (!videoOk_ || dec_.failed()) { if (t - lastFix_ > 500000) { lastFix_ = t; if (cfg_.hdr && fails_ >= 1) hdrRefused_ = true;   // le PC repassera en image normale
+            if (++fails_ > 3 && t - lastUnblock_ > 1000000) { fails_ = 0; stage_ = std::max(stage_, 1); unblock(t); } else { StreamConfig c = cfg_; live_ = false; configure(c); say(Bytes{kKeyRequest}); } } return; } if (outs_ > 5) fails_ = 0;
         Frame f;
         while (as_.pop(f, t, locked_ ? 450000 : 100000)) {
-            ++trace.frames; Info& i = info_[f.id]; i.cap = f.captureUs; i.ready = f.readyUs;
+            ++trace.frames; Info& i = info_[f.id]; i.cap = f.captureUs; i.first = f.firstUs; i.ready = f.readyUs;
             if (gate_) { i.verb = Show; i.at = INT64_MAX; if (!gateVideo_) gateVideo_ = t; }   // décodée pour échauffer la chaîne, pas encore montrée
             else if (locked_) { if (!sync_->frameReady({f.id, f.captureUs, f.readyUs})) i.verb = Skip; }
             wait_.push_back(std::move(f));
@@ -174,7 +192,7 @@ private:
         uint32_t id; std::vector<uint32_t> ready;
         while (dec_.output(id)) {
             const int64_t now = clock(); lastOut_ = now; ++trace.decoded; auto it = info_.find(id); if (it == info_.end()) { dec_.drop(id); continue; }
-            Info& i = it->second; i.done = now; decT_.add(now - i.fed);
+            Info& i = it->second; i.done = now; decT_.add(now - i.fed); hold_.add(i.fed - i.ready); fill_.add(i.ready - i.first); if (clock_.ready()) reachT_.add(clock_.toRemote(i.first) - i.cap);
             if (i.verb == Skip) { dec_.drop(id); ++dropped_; info_.erase(it); }
             else if (gate_) { for (auto k = info_.begin(); k != it;) if (k->second.done) { dec_.drop(k->first); k = info_.erase(k); } else ++k; }   // ne garder que la plus récente
             else if (locked_) sync_->frameDecoded(id, now);
@@ -193,7 +211,10 @@ private:
     void watch(int64_t t, bool full) {
         int in = 0; int64_t oldest = t; for (auto& i : info_) if (i.second.fed && !i.second.done) { ++in; oldest = std::min(oldest, i.second.fed); }
         if (full) { if (!fullAt_) fullAt_ = t; } else fullAt_ = 0;
-        if (!((in >= 3 && t - oldest > 1000000) || (fullAt_ && t - fullAt_ > 1000000)) || t - lastOut_ < 1000000 || t - lastUnblock_ < 1000000) return;
+        // En passant en HDR, la télé change de mode d'image et peut figer la surface après quelques images. Vu une fois : rouvrir le décodeur n'y fait rien, une surface neuve oui.
+        const bool hdr = cfg_.hdr && outs_ < 120; const int64_t wait = hdr ? 600000 : 1000000;
+        if (!((in >= 3 && t - oldest > wait) || (fullAt_ && t - fullAt_ > wait)) || t - lastOut_ < wait || t - lastUnblock_ < 1000000) return;
+        if (hdr) stage_ = std::max(stage_, 1);
         unblock(t);
     }
     // Du plus léger au plus fort : décodeur, surface, réouverture de l'appli, puis message à l'écran.
@@ -206,7 +227,7 @@ private:
     }
     // Avant de partir (ou de repartir) ensemble, laisser la liaison et le décodeur se stabiliser.
     void gate(bool again) {
-        gate_ = locked_; gateVideo_ = 0; calmAt_ = 0; gateAgain_ = again; gateSkip_ = 0; if (!locked_ || !again) return;
+        gate_ = locked_; gateVideo_ = 0; calmAt_ = 0; gateAgain_ = again; quick_ = false; gateSkip_ = 0; if (!locked_ || !again) return;
         player_->play(false); player_->speed(1.0); const int64_t lat = sync_->startLatencyUs(); syncCfg_.startLatencyUs = std::max<int64_t>(20000, std::min<int64_t>(lat, 400000)); sync_ = std::make_unique<Synchronizer>(Mode::Locked, syncCfg_); stallsSeen_ = 0; clearDips();
         uint32_t last = 0; bool any = false; for (auto& i : info_) if (i.second.done) { last = i.first; any = true; }
         for (auto it = info_.begin(); it != info_.end();) { Info& i = it->second; if (i.done && any && it->first != last) { dec_.drop(it->first); it = info_.erase(it); continue; } i.verb = Show; i.at = INT64_MAX; ++it; }
@@ -220,8 +241,8 @@ private:
         if (!gateVideo_ || firstCap_ == INT64_MIN || info_.empty()) return false;
         const int64_t since = t - gateVideo_;
         // Au début, le Wi-Fi de certaines télés se fige près de 100 ms par seconde : il faut voir passer plus d'une seconde calme.
-        if (since < 5000000 && (since < (gateAgain_ ? 100000 : 1200000) || t - calmAt_ < (gateAgain_ ? 100000 : 1200000) || outLag_.v.size() < 10)) return false;
-        gate_ = false; gateEnd_ = t; if (auto_ && outLag_.v.size() >= 10) { const int64_t lag = outLag_.at(0.95); sync_->setReserve(lag + reach_ + margin_, lag + 3000); }
+        if (since < (quick_ ? 700000 : 5000000) && (since < (gateAgain_ ? 100000 : 1200000) || t - calmAt_ < (gateAgain_ ? 100000 : 1200000) || outLag_.v.size() < 10)) return false;
+        gate_ = false; gateEnd_ = t; if ((auto_ || cfg_.film) && outLag_.v.size() >= 10) { const int64_t lag = outLag_.at(0.95); sync_->setReserve(lag + (cfg_.film ? cfg_.reserveMs * 1000ll : ahead()), lag + 3000); }   // Film : choisi ici, plus jamais changé ensuite
         for (auto& i : info_) if (!sync_->frameReady({i.first, i.second.cap, i.second.ready})) i.second.verb = Skip;
         return true;
     }
@@ -248,10 +269,12 @@ private:
         for (auto it = info_.begin(); it != info_.end();) { Info i = it->second; const uint32_t id = it->first; ++it; if (i.verb == Show && i.done && i.at != INT64_MAX && i.at - t < 20000) present(id, i, std::max(i.at, t)); }
     }
     // Réserve automatique : chemin audio réel + pire creux d'arrivée des 8 dernières secondes + marge.
-    // La marge grandit après un arrêt commun et se réduit lentement ensuite.
+    // La marge grandit après un arrêt commun et se réduit lentement ensuite, mais jamais sous le plancher : ce qui a manqué au
+    // dernier arrêt est gardé 10 minutes, puis rendu 1 ms par minute. Sans lui, la marge redescendait jusqu'à l'arrêt suivant.
+    int64_t ahead() const { return std::max(reach_ + margin_, floor_); }
     void tune(int64_t t) {
         Synchronizer& s = *sync_; const int64_t r = s.reserveUs(t); if (r >= 0) { dipMin_ = std::min(dipMin_, r); dipSum_ += r; ++dipN_; }
-        const int st = s.counters().stalls; if (st != stallsSeen_) { stallsSeen_ = st; margin_ = std::min<int64_t>(margin_ + 15000, 120000); lastStall_ = t; reach_ = std::max(reach_, 20000 + margin_); clearDips(); }
+        const int st = s.counters().stalls; if (st != stallsSeen_) { stallsSeen_ = st; floor_ = std::min<int64_t>(ahead() + 12000, 120000); easeAt_ = t; margin_ = std::min<int64_t>(margin_ + 15000, 120000); lastStall_ = t; reach_ = std::max(reach_, 20000 + margin_); clearDips(); }
         if (!tuneAt_) tuneAt_ = t;
         if (t - tuneAt_ < 1000000) return;
         tuneAt_ = t;
@@ -260,8 +283,9 @@ private:
             const int64_t dip = *std::max_element(dips_.begin(), dips_.end()), lag = outLag_.at(0.95);
             reach_ = dip > reach_ ? dip : dips_.size() < 3 ? reach_ : std::max(dip, reach_ - 8000);
             if (t - lastStall_ > 30000000 && margin_ > 8000) margin_ -= 500;
-            s.setReserve(lag + reach_ + margin_, lag + 3000);
-            late_ = dipMin_ > lag + reach_ + margin_ + 150000 && t - lastCatch_ > 20000000;   // retard inutile, même au creux
+            if (floor_ > kFloor && t - lastStall_ > 600000000 && t - easeAt_ > 60000000) { easeAt_ = t; floor_ -= 1000; }
+            s.setReserve(lag + ahead(), lag + 3000);
+            late_ = dipMin_ > lag + ahead() + 150000 && t - lastCatch_ > 20000000;   // retard inutile, même au creux
         }
         dipMin_ = INT64_MAX; dipSum_ = dipN_ = 0;
     }
@@ -280,10 +304,10 @@ private:
         if (spare > 1000 && p.targetMs() > 15) p.setTarget(std::max(15.0, p.targetMs() - std::min(1.0, double(spare) / 2000)));
     }
     void present(uint32_t id, const Info& i, int64_t at) {
-        const int64_t cap = i.cap; info_.erase(id); dec_.show(id, at); shownAt_ = at; ++shown_; ++trace.handed;
+        const int64_t cap = i.cap, done = i.done; info_.erase(id); dec_.show(id, at); shownAt_ = at; ++shown_; ++trace.handed;
         if (++outs_ > 60 && stage_) stage_ = blocked_ = 0;   // images remises à l'écran, pas seulement décodées : la mise en route en jette beaucoup
         if (locked_ && i.ready < gateEnd_ - 300000) return;   // écran immobile : image gardée pendant la mise en route, son âge n'est pas un retard
-        const int64_t e = locked_ ? 0 : dec_.expectedAt(at); if (e) { planned_ = true; realTime_ = false; }   // le calendrier du système est plus régulier que les retours du décodeur, qui s'arrêtent parfois après quelques images
+        const int64_t e = locked_ ? 0 : dec_.expectedAt(at); if (e) { planned_ = true; realTime_ = false; show_.add(e - done); }   // le calendrier du système est plus régulier que les retours du décodeur, qui s'arrêtent parfois après quelques images
         if (!realTime_) { measured(cap, e ? e : at); if (e > expected_) { expected_ = e; phase_.add(at, e); } } else { shownCap_[id] = {cap, at}; if (shownCap_.size() > 60) shownCap_.erase(shownCap_.begin()); }
         if (!realTime_ && shownCap_.size() < 60) shownCap_[id] = {cap, at};
     }
@@ -297,7 +321,7 @@ private:
         if (player_) r.underruns = uint32_t(player_->underruns());
         r.rtt = tenth(rtt_.at(0.5)); r.decodeP50 = tenth(decT_.at(0.5)); r.decodeP99 = tenth(decT_.at(0.99)); r.totalP50 = tenth(total_.at(0.5)); r.totalP99 = tenth(total_.at(0.99)); r.audioTotal = tenth(aTotal_.at(0.5)); r.avError = int16_t(std::max<int64_t>(-32000, std::min<int64_t>(32000, err_ / 100)));
         r.state = uint8_t(locked_ && sync_ ? int(sync_->state()) : 2); if (live_ && !locked_) { r.shiftUs = int16_t(phase_.shift()); r.periodNs = uint32_t(phase_.periodUs() * 1000); }
-        r.blocked = uint8_t(blocked_); if (gate_) r.state = 1; rep_ = r; say(encode(r));
+        r.reach = tenth(reachT_.at(0.5)); r.fill = tenth(fill_.at(0.5)); r.hold = tenth(hold_.at(0.5)); r.show = tenth(show_.at(0.5)); r.caps = uint8_t(hdrRefused_ ? 0 : caps.load()); r.blocked = uint8_t(blocked_); if (gate_) r.state = 1; rep_ = r; say(encode(r));
     }
 
     VideoDecoder& dec_; ThreadedOut out_; Udp udp_; Peer from_, peer_; uint8_t buf_[2048]; Bytes plain_; std::atomic<int> cmd_{0}; std::atomic<float> gain_{1}; float gainNow_ = 0;
@@ -306,18 +330,19 @@ private:
 public:
     std::string tuning() {   // journal : réglage du son et de la réserve (fil du récepteur seulement)
         if (!live_ || !cfg_.audio) return "";
-        char t[330]; std::snprintf(t, sizeof t, "reseau : %d paquets, %d silences de plus de 12 ms, le plus long %.0f ms, perdus %llu, recuperes %llu ; chemin du son : median %.1f, p95 %.1f ms ; reserve %.1f ms (creux %.1f, marge %.1f) ; arrets %d", packets_, gaps_, gapMax_ / 1000., (unsigned long long)link.sec.stats().missing, (unsigned long long)link.sec.stats().recovered, outLag_.at(0.5) / 1000., outLag_.at(0.95) / 1000., sync_ ? sync_->reserveUs(heardAt_) / 1000. : 0., reach_ / 1000., margin_ / 1000., sync_ ? sync_->counters().stalls : 0); packets_ = gaps_ = 0; gapMax_ = 0; return t;
+        char t[430]; std::snprintf(t, sizeof t, "reseau : %d paquets, %d silences de plus de 12 ms, le plus long %.0f ms, perdus %llu, recuperes %llu ; chemin du son : median %.1f, p95 %.1f ms ; reserve %.1f ms (creux %.1f, marge %.1f) ; arrets %d ; plancher %.0f, dernier arret son %.0f image %.0f seuil %.0f", packets_, gaps_, gapMax_ / 1000., (unsigned long long)link.sec.stats().missing, (unsigned long long)link.sec.stats().recovered, outLag_.at(0.5) / 1000., outLag_.at(0.95) / 1000., sync_ ? sync_->reserveUs(heardAt_) / 1000. : 0., reach_ / 1000., margin_ / 1000., sync_ ? sync_->counters().stalls : 0, floor_ / 1000., sync_ ? sync_->counters().lastAudio / 1000. : 0., sync_ ? sync_->counters().lastVideo / 1000. : 0., sync_ ? sync_->counters().lastLow / 1000. : 0.); packets_ = gaps_ = 0; gapMax_ = 0; return t;
     }
     int64_t lastArr_ = 0, gapMax_ = 0; int gaps_ = 0, packets_ = 0;
     int unblocks_ = 0;   // relances de l'affichage
     int restarts_ = 0;   // reprises forcées, pour les essais
 private:
+    Home wish_; int wishes_ = 0;
     bool quit_ = false, had_ = false;   // une diffusion est en cours et personne ne l'a arrêtée
     int64_t soundLost_ = 0; bool noSound_ = false;   // son de la télé perdu depuis
-    Config syncCfg_; std::deque<int64_t> dips_; bool gate_ = false, gateAgain_ = false, held_ = false; int64_t gateVideo_ = 0, gateEnd_ = 0, calmAt_ = 0, gateSkip_ = 0; uint64_t gateMiss_ = 0, under_ = 0; int gapsAll_ = 0, gapSeen_ = 0;
+    Config syncCfg_; std::deque<int64_t> dips_; bool gate_ = false, gateAgain_ = false, quick_ = false /* simple changement de mode : la liaison est déjà bonne, ne pas attendre un calme parfait */, held_ = false; int64_t gateVideo_ = 0, gateEnd_ = 0, calmAt_ = 0, gateSkip_ = 0; uint64_t gateMiss_ = 0, under_ = 0; int gapsAll_ = 0, gapSeen_ = 0;
     std::atomic<int> ask_{0}; std::atomic<int64_t> askAt_{0}, shownAt_{0}; int stage_ = 0, blocked_ = 0, fails_ = 0, outs_ = 0; int64_t lastOut_ = 0, fullAt_ = 0, lastUnblock_ = 0, fastAt_ = 0;
-    bool auto_ = false, late_ = false; int64_t lastCatch_ = 0, margin_ = 8000, dipMin_ = 0, dipSum_ = 0, dipN_ = 0, tuneAt_ = 0, lastStall_ = 0, reach_ = 40000; int stallsSeen_ = 0;
-    Window rtt_, decT_, total_, aTotal_, outLag_; Report rep_; uint32_t shown_ = 0, dropped_ = 0, gapAt_ = 0; int pings_ = 0;
+    bool auto_ = false, late_ = false; static constexpr int64_t kFloor = 60000;   /* essai de 21 min sur la vraie télé : 16 arrêts sur 21 sous 184 ms de retard total, aucun au-dessus de 208 ms */ int64_t floor_ = kFloor, easeAt_ = 0, lastCatch_ = 0, margin_ = 8000, dipMin_ = 0, dipSum_ = 0, dipN_ = 0, tuneAt_ = 0, lastStall_ = 0, reach_ = 40000; int stallsSeen_ = 0;
+    bool hdrRefused_ = false; Window rtt_, decT_, total_, aTotal_, outLag_, reachT_, hold_, show_, fill_{{}, 0, 60}; Report rep_; uint32_t shown_ = 0, dropped_ = 0, gapAt_ = 0; int pings_ = 0;
     int64_t lastReal_ = 0, firstCap_ = INT64_MIN, gapSince_ = 0, lastStamp_ = 0, lastKey_ = 0, lastFix_ = 0, lastReport_ = 0, lastStatus_ = 0, nextPing_ = 0, err_ = 0, avgErr_ = 0, heardCap_ = 0, heardAt_ = 0;
 };
 }  // namespace tvson

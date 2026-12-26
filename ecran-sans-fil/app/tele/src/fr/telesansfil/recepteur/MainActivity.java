@@ -3,14 +3,14 @@ package fr.telesansfil.recepteur;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.view.Gravity;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -18,8 +18,6 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -31,6 +29,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private static native boolean start(Surface s, String dir, String name);
     private static native void stop();
+    private static native void caps(int c);   // 1 : HDR10 accepté
     private static native void detach();
     /** Pour débloquer l'image : 1 recréer la surface, 2 refaire la vue entière. */
     private static native int ask();
@@ -38,25 +37,28 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private static native void note(String s);
     private static native void health(int uiLate, int dbm, int mbps, int mhz, int heat);
     private static native void measureSound();
+    /** Essais contre le gel : voir essai_file.hpp. */
+    private static native void testQueue(android.view.SurfaceControl view, int layer, int skip, int now);
     private static native void testBlock(int seconds, int heal);
     private static native void testSound(int ms);
     private static native void sound(int usage, int content, int bursts, int perf, int exclusive);
     private static native void command(int c);   // 1 accepter, 2 refuser, 3 arrêter, 5 continuer sans son, 11 à 13 touches transmises au PC, qui dessine le menu dans l'image : OK, Retour, son coupé, gauche, droite, haut, bas
     /** connecté;association;code;PC;image;son;verrouillé;texte des mesures;affichage (0 bon, 1 relance, 2 bloqué);attente du départ commun;coupé sans avoir été arrêté;silence du PC en ms;son de la télé perdu depuis (ms);continue sans son;image qui défile */
     private static native String[] status();
+    private static native void wish(int mode, int sync, int hdr, int volume, int go);   // choix fait sur l'accueil, envoyé au PC
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private LinearLayout home;
-    private TextView title, text, code, hint, stats;
+    private Accueil home;
     private static android.graphics.Bitmap last;   // dernière image, gardée pendant une coupure
     private static long lostAt;
     private boolean soundGone;   // plus de son depuis 5 s : OK continue sans lui
     private static boolean copying;
     private android.widget.ImageView still;
-    private TextView banner;
+    private boolean pc;   // liaison d'accueil avec le PC ouverte
+    private String lastShow = "";
     private static MainActivity owner;   // celle qui tient le récepteur
     private SurfaceView view;
-    private boolean running, flowing, watching, connected;
+    private boolean running, flowing, watching, connected, front;
     private long toldAt;
     private int pairing;
     private long backAt;
@@ -72,42 +74,18 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         view.getHolder().addCallback(this);
         root.addView(view, new FrameLayout.LayoutParams(-1, -1));
 
-        home = new LinearLayout(this);
-        home.setOrientation(LinearLayout.VERTICAL);
-        home.setGravity(Gravity.CENTER);
-        home.setBackgroundColor(Color.rgb(16, 20, 28));
-        home.setPadding(dp(80), dp(40), dp(80), dp(40));
-        title = label(34, Color.WHITE, true);
-        text = label(20, Color.rgb(200, 208, 220), false);
-        code = label(64, Color.WHITE, true);
-        code.setLetterSpacing(0.25f);
-        hint = label(18, Color.rgb(150, 200, 255), false);
-        for (TextView t : new TextView[] {title, text, code, hint}) home.addView(t);
+        Accueil.journal = getIntent().getBooleanExtra("touches", false);
+        lastShow = getPreferences(MODE_PRIVATE).getString("derniere", "");
+        home = new Accueil(this, new Accueil.Choix() {
+            @Override public void choisi(int mode, int sync, int hdr, int volume, boolean go) { wish(mode, sync, hdr, volume, go ? 1 : 0); }
+            @Override public void bouton(int n) { button(n); }
+        });
         still = new android.widget.ImageView(this);
         still.setScaleType(android.widget.ImageView.ScaleType.FIT_XY);
         still.setVisibility(View.GONE);
         root.addView(still, new FrameLayout.LayoutParams(-1, -1));
         root.addView(home, new FrameLayout.LayoutParams(-1, -1));
 
-        stats = label(14, Color.WHITE, false);
-        stats.setGravity(Gravity.START);
-        stats.setTypeface(Typeface.MONOSPACE);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(190, 0, 0, 0));
-        bg.setCornerRadius(dp(8));
-        stats.setBackground(bg);
-        stats.setPadding(dp(14), dp(10), dp(14), dp(10));
-        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-        p.setMargins(dp(24), dp(24), 0, 0);
-        root.addView(stats, p);
-        stats.setVisibility(View.GONE);
-        banner = label(18, Color.WHITE, false);
-        banner.setBackground(bg.getConstantState().newDrawable().mutate());
-        banner.setPadding(dp(18), dp(10), dp(18), dp(10));
-        FrameLayout.LayoutParams q = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        q.setMargins(0, 0, 0, dp(48));
-        root.addView(banner, q);
-        banner.setVisibility(View.GONE);
         setContentView(root);
 
         WifiManager w = getApplicationContext().getSystemService(WifiManager.class);
@@ -120,16 +98,21 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-
-    private TextView label(int sp, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setTextSize(sp);
-        t.setTextColor(color);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(0, dp(8), 0, dp(8));
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
-        return t;
+    // HDR10 seulement si l'écran ET le décodeur l'annoncent en 4K à 60 images par seconde.
+    private int hdr10() {
+        boolean ok = false;
+        Display.HdrCapabilities h = getDisplay() == null ? null : getDisplay().getHdrCapabilities();
+        if (h != null) for (int t : h.getSupportedHdrTypes()) ok |= t == Display.HdrCapabilities.HDR_TYPE_HDR10;
+        if (!ok) return 0;
+        for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (i.isEncoder() || !i.isHardwareAccelerated()) continue;
+            for (String t : i.getSupportedTypes()) if (t.equalsIgnoreCase("video/hevc")) {
+                MediaCodecInfo.CodecCapabilities c = i.getCapabilitiesForType(t);
+                if (!c.getVideoCapabilities().areSizeAndRateSupported(3840, 2160, 60)) continue;
+                for (MediaCodecInfo.CodecProfileLevel p : c.profileLevels) if (p.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10) return 1;
+            }
+        }
+        return 0;
     }
 
     @Override public void surfaceCreated(SurfaceHolder h) {
@@ -138,6 +121,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (multicast != null) multicast.acquire();
         int[] o = getIntent().getIntArrayExtra("son");
         if (o != null && o.length == 5) sound(o[0], o[1], o[2], o[3], o[4]);
+        testQueue(android.os.Build.VERSION.SDK_INT >= 34 ? view.getSurfaceControl() : null, getIntent().getIntExtra("couche", 2), getIntent().getIntExtra("saute", 0), getIntent().getIntExtra("tout_de_suite", 0));
         int[] t = getIntent().getIntArrayExtra("bloque");
         if (t != null && t.length == 2) { testBlock(t[0], t[1]); getIntent().removeExtra("bloque"); }
         int cut = getIntent().getIntExtra("son_coupe", 0);   // essai : service son bloqué 3 s, tant de secondes après l'ouverture
@@ -149,6 +133,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         java.io.File dir = getExternalFilesDir(null);
         if (dir != null) journal(dir.getAbsolutePath());
         watchOver(getApplicationContext());
+        caps(hdr10());
         running = start(h.getSurface(), getFilesDir().getAbsolutePath(), name == null ? "Télé" : name);
         ui.removeCallbacks(refresh);
         ui.post(refresh);
@@ -195,6 +180,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             root.removeView(view);
             ui.postDelayed(() -> {
                 view = new SurfaceView(this);
+                front = false;
                 view.getHolder().addCallback(this);
                 root.addView(view, 0, new FrameLayout.LayoutParams(-1, -1));
             }, 400);
@@ -251,74 +237,75 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     };
 
-    /** Ne redessine que ce qui change. */
-    private static void put(TextView t, String s) { if (!s.contentEquals(t.getText())) t.setText(s); }
+    private void panel(String title, String text, String code, String... buttons) { home.panneau(title, text, code, buttons); home.setVisibility(View.VISIBLE); }
 
     private void show() {
-        if (!running) {
-            put(title, "L'appli n'a pas pu démarrer");
-            put(text, "Le port réseau est peut-être déjà pris. Ferme l'appli et rouvre-la.");
-            put(code, "");
-            put(hint, "");
-            return;
-        }
+        if (!running) { home.derniereImage(null); panel("L’appli n’a pas pu démarrer", "Le port réseau est peut-être déjà pris. Ferme l’appli et rouvre-la.", ""); return; }
         unblock(ask());
         String[] s = status();
+        layers(s);
         connected = s[0].equals("1");
         pairing = Integer.parseInt(s[1]);
-        boolean image = s[4].equals("1");
+        boolean image = s[4].equals("1"), sound = s[5].equals("1");
         watching = connected && image;
         flowing = connected && image && s[14].equals("1");
+        pc = connected && !image && !sound && !s[15].isEmpty();
         boolean stuck = connected && s[8].equals("2");
         boolean waiting = connected && image && s[9].equals("1");
         boolean lost = s[10].equals("1"), silent = connected && image && Integer.parseInt(s[11]) > 1000;
+        if (!s[16].isEmpty() && flowing) {   // vraies mesures, montrées ensuite sur l'accueil
+            String[] m = s[16].split(";");
+            lastShow = (m[1].equals("2160") ? "4K" : m[1] + "p") + ", " + m[2] + " Hz, image " + m[3] + " ms, son " + m[4] + " ms";
+        }
         if ((silent || s[8].equals("1")) && last == null) keepLast();
-        // Garde-fou : tant que personne n'a arrêté la diffusion, on ne revient jamais à la page d'attente.
-        boolean cut = pairing != 2 && (lost || last != null && !(connected && image && !waiting && !silent && s[8].equals("0")));
+        // Garde-fou : tant que personne n'a arrêté la diffusion, on ne revient jamais à l'accueil.
+        boolean cut = pairing != 2 && !pc && (lost || last != null && !(connected && image && !waiting && !silent && s[8].equals("0")));
         if (cut && lostAt == 0) { lostAt = System.currentTimeMillis(); note("coupure : dernière image gardée"); }
         if (!cut && lostAt != 0) { note("fin de la coupure après " + (System.currentTimeMillis() - lostAt) + " ms"); lostAt = 0; }
         if (!cut) last = null;
         still.setImageBitmap(last);
         still.setVisibility(cut && last != null ? View.VISIBLE : View.GONE);
-        boolean longer = cut && System.currentTimeMillis() - lostAt > 20000;
-        banner.setVisibility(cut || silent ? View.VISIBLE : View.GONE);
-        put(banner, longer ? "Le PC ne répond plus. La télé se reconnecte seule dès son retour.      Retour, deux fois : arrêter" : "Reconnexion…");
         int mute = Integer.parseInt(s[12]);
         boolean without = s[13].equals("1");
         soundGone = !cut && mute > 5000 && !without;
         if (!cut && !silent && flowing && (mute > 700 || without)) {   // jamais rien par-dessus une vidéo qui défile
             if (System.currentTimeMillis() - toldAt > 5000) { toldAt = System.currentTimeMillis(); command(13); }
-        } else if (!cut && !silent && (mute > 700 || without)) {
-            banner.setVisibility(View.VISIBLE);
-            put(banner, without ? "Sans son. Il reviendra tout seul." : soundGone ? "Le son de la télé ne revient pas.      OK : continuer sans son      Retour, deux fois : arrêter" : "Son de la télé coupé, reprise en cours…");
         }
-        if (cut && !stuck) { home.setVisibility(View.GONE); stats.setVisibility(View.GONE); return; }
-        home.setVisibility(connected && image && !stuck && !waiting ? View.GONE : View.VISIBLE);
-        stats.setVisibility(connected && !image ? View.VISIBLE : View.GONE);
-        put(stats, s[7]);
-        code.setVisibility(!connected && pairing == 2 ? View.VISIBLE : View.GONE);
-        if (stuck) {
-            put(title, "L'image reste bloquée");
-            put(text, "La télé reçoit le PC mais n'affiche plus rien. Appuie sur Accueil, puis rouvre l'appli.");
-            put(hint, "");
-        } else if (waiting) {
-            put(title, "Connexion au PC");
-            put(text, "Le son et l'image se calent ensemble, quelques secondes…");
-            put(hint, "");
-        } else if (connected) {
-            put(title, "Haut-parleur du PC");
-            put(text, s[5].equals("1") ? "Le son du PC sort sur cette télé." : "Connexion en cours…");
-            put(hint, "Retour, deux fois : arrêter");
-        } else if (pairing == 2) {
-            put(title, "Associer « " + s[3] + " » ?");
-            put(text, "Tape ce code sur le PC, puis appuie sur OK ici.");
-            put(code, s[2]);
-            put(hint, "OK : accepter      Retour : refuser");
-        } else {
-            put(title, "Écran sans fil");
-            put(text, pairing == 3 ? "PC associé. Clique sur Démarrer dans l'appli du PC." : "Ouvre l'appli Écran sans fil sur ton PC, sur le même réseau.");
-            put(hint, "Adresse de cette télé : " + address());
+        if (cut && !stuck) {
+            if (System.currentTimeMillis() - lostAt < 1500) { if (last != null) home.setVisibility(View.GONE); return; }   // une coupure brève se répare toute seule
+            home.derniereImage(last);
+            panel("Le PC ne répond plus", "La télé réessaie toute seule. Le son et l’image reprendront ensemble.", "", "Réessayer maintenant", "Accueil");
+            return;
         }
+        home.derniereImage(null);
+        home.pc(pc, s[15], "", lastShow);
+        if (stuck) panel("L’image reste bloquée", "La télé reçoit le PC mais n’affiche plus rien. Appuie sur Accueil, puis rouvre l’appli.", "");
+        else if (waiting) panel("Connexion au PC", "Le son et l’image se calent ensemble, quelques secondes…", "");
+        else if (soundGone && !flowing) panel("Le son de la télé ne revient pas", "L’image peut continuer sans lui.", "", "Continuer sans son", "Arrêter");
+        else if (connected && image) home.setVisibility(View.GONE);
+        else if (connected && sound) panel("Haut-parleur du PC", "Le son du PC sort sur cette télé.", "", "Arrêter");
+        else if (!connected && pairing == 2) panel("Associer « " + s[3] + " » ?", "Tape ce code sur le PC, puis appuie sur Accepter.", s[2], "Accepter", "Refuser");
+        else panel("", "", "");
+    }
+
+    /** Boutons des panneaux, de gauche à droite. */
+    private void button(int n) {
+        if (lostAt != 0) {
+            if (n == 0) { note("nouvel essai demandé"); unblock(2); } else { command(3); last = null; }
+        } else if (!connected && pairing == 2) command(n == 0 ? 1 : 2);
+        else if (soundGone && !flowing) command(n == 0 ? 5 : 3);
+        else if (connected) command(3);
+    }
+
+    /** La vidéo passe devant la fenêtre dès qu'elle est seule à l'écran (--ei plan 0 : jamais). Avec une fenêtre devant elle, le système de la télé
+        empile un dessin par image et prend du retard : à la première touche de volume, il doit tout vider et l'image se fige. */
+    private void layers(String[] s) {
+        if (getIntent().getIntExtra("plan", 1) != 1) return;
+        boolean alone = s[0].equals("1") && s[4].equals("1") && s[8].equals("0") && !s[9].equals("1") && !s[10].equals("1") && Integer.parseInt(s[11]) <= 1000 && last == null && lostAt == 0;
+        if (alone == front) return;
+        front = alone;
+        view.setZOrderOnTop(alone);
+        note(alone ? "vidéo devant" : "vidéo derrière");
     }
 
     /** Essai : retard d'AudioTrack selon les réglages, en jouant du silence. Résultats dans le journal. */
@@ -358,10 +345,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         return "pas de réseau";
     }
 
+    @Override protected void onStop() { getPreferences(MODE_PRIVATE).edit().putString("derniere", lastShow).apply(); super.onStop(); }
+
     @Override public boolean onKeyDown(int k, KeyEvent e) {
+        if (home.getVisibility() == View.VISIBLE && home.touche(k, e.getRepeatCount() == 0)) return true;
         boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
         if (ok && e.getRepeatCount() == 0) {
-            if (!connected && pairing == 2) command(1); else if (soundGone && !flowing) command(5); else if (watching) command(11);
+            if (watching) command(11);
             backAt = 0;
             return true;
         }
@@ -373,12 +363,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
         if (k == KeyEvent.KEYCODE_BACK) {
             if (!connected && pairing == 2) { command(2); return true; }
-            if (connected || lostAt != 0) {
+            if (connected && !pc || lostAt != 0) {
                 long now = System.currentTimeMillis();
-                if (now - backAt < (watching ? 1200 : 2500))   // devant une vidéo, Retour ouvre et ferme aussi le menu
-                    { command(3); last = null; }
-                else if (watching) command(12);
-                else android.widget.Toast.makeText(this, "Appuie encore sur Retour pour arrêter", android.widget.Toast.LENGTH_SHORT).show();
+                if (!watching || now - backAt < 1200) { command(3); last = null; }   // devant une vidéo, Retour ouvre et ferme aussi le menu
+                else command(12);
                 backAt = now;
                 return true;
             }

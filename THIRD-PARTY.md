@@ -44,6 +44,7 @@ Textes : [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0), [MIT](https:
 
 - **OpenSSL** (Apache-2.0) : lié à l'application Google TV à la compilation, non inclus ici.
 - **nvEncodeAPI.h**, Copyright (c) 2010-2026 NVIDIA Corporation (MIT, texte en tête du fichier) : `pc/tiers/nvEncodeAPI.h`, pris dans https://github.com/FFmpeg/nv-codec-headers. La bibliothèque NVENC elle-même vient du pilote de la carte.
+- Polices : aucune n'est incluse. L'appli PC utilise celles de Windows et l'appli Google TV celles de la télé.
 - **AMF**, Copyright (c) 2018 Advanced Micro Devices, Inc. (MIT, texte en tête des fichiers) : `pc/tiers/amf`, en-têtes pris dans https://github.com/GPUOpen-LibrariesAndSDKs/AMF. La bibliothèque AMF elle-même vient du pilote de la carte.
 - **Parsec Virtual Display Driver** : pilote de Parsec, à installer à part, non inclus ni redistribué. Sans lui, seuls les modes Copie et Haut-parleur fonctionnent.
 - **parsec-vdd**, https://github.com/nomi-san/parsec-vdd : `pc/ecran_virtuel.hpp` reprend l'interface du pilote décrite par ce projet, sous la licence suivante.

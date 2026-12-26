@@ -2,6 +2,8 @@
 #pragma once
 #include "com.hpp"
 #include "tiers/amf/core/Factory.h"
+#include "hdr.hpp"
+#include "tiers/amf/components/ColorSpace.h"
 #include "tiers/amf/components/VideoEncoderHEVC.h"
 #include <d3d11_4.h>
 #include <atomic>
@@ -9,17 +11,18 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 class Amf {
 public:
     struct Packet { const uint8_t* data; size_t size; int64_t tag; bool key; };
     using Out = std::function<void(const Packet&)>;
-    static inline int preset = AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED; static inline double reserve = 1;   // reserve : taille maximale d'une image, en multiples de la moyenne
+    static inline int preset = AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED; static inline double reserve = 1; static inline std::vector<std::pair<const wchar_t*, amf_int64>> tune;   // reserve : taille maximale d'une image, en multiples de la moyenne
     ~Amf() { close(); }
     static bool supports(const LUID& id) { ComPtr<IDXGIFactory1> f; ComPtr<IDXGIAdapter1> a; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false; for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; ++i) { DXGI_ADAPTER_DESC1 d; a->GetDesc1(&d); if (!memcmp(&d.AdapterLuid, &id, sizeof id)) return d.VendorId == 0x1002; } return false; }
 
     // bgra : l'encodeur convertit lui-même les couleurs, sinon l'image arrive en NV12.
-    void open(ID3D11Device* dev, int w, int h, int fps, int kbps, bool bgra, Out out) {
+    void open(ID3D11Device* dev, int w, int h, int fps, int kbps, bool bgra, Out out, const Hdr10* hdr = nullptr) {
         close(); out_ = std::move(out); fps_ = fps;
         const HMODULE dll = LoadLibraryExW(AMF_DLL_NAME, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!dll) throw std::runtime_error("AMF absent de ce PC");   // gardée jusqu'à la fin du programme
         auto init = reinterpret_cast<AMFInit_Fn>(GetProcAddress(dll, AMF_INIT_FUNCTION_NAME)); amf::AMFFactory* f = nullptr; if (!init) throw std::runtime_error("AMF absent de ce PC");
@@ -29,7 +32,16 @@ public:
         may(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, false); may(AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, true); may(AMF_VIDEO_ENCODER_HEVC_MAX_NUM_REFRAMES, amf_int64(1)); may(AMF_VIDEO_ENCODER_HEVC_SLICES_PER_FRAME, amf_int64(1));
         may(AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, amf_int64(0)); may(AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT, amf_int64(50)); may(AMF_VIDEO_ENCODER_HEVC_NOMINAL_RANGE, false);
         may(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, amf_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709)); may(AMF_VIDEO_ENCODER_HEVC_OUTPUT_TRANSFER_CHARACTERISTIC, amf_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709)); may(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES, amf_int64(AMF_COLOR_PRIMARIES_BT709));
-        ok(enc_->Init(bgra ? amf::AMF_SURFACE_BGRA : amf::AMF_SURFACE_NV12, w, h), "réglages");
+        if (hdr) {
+            must(AMF_VIDEO_ENCODER_HEVC_PROFILE, amf_int64(AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN_10)); must(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH, amf_int64(AMF_COLOR_BIT_DEPTH_10));
+            for (auto k : {AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PROFILE, AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE}) must(k, amf_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_2020));
+            for (auto k : {AMF_VIDEO_ENCODER_HEVC_INPUT_TRANSFER_CHARACTERISTIC, AMF_VIDEO_ENCODER_HEVC_OUTPUT_TRANSFER_CHARACTERISTIC}) must(k, amf_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_SMPTE2084));
+            for (auto k : {AMF_VIDEO_ENCODER_HEVC_INPUT_COLOR_PRIMARIES, AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES}) must(k, amf_int64(AMF_COLOR_PRIMARIES_BT2020));
+            amf::AMFBufferPtr b; ok(ctx_->AllocBuffer(amf::AMF_MEMORY_HOST, sizeof(AMFHDRMetadata), &b), "données HDR"); *static_cast<AMFHDRMetadata*>(b->GetNative()) = {{34000, 16000}, {13250, 34500}, {7500, 3000}, {15635, 16450}, amf_uint32(hdr->maxNits * 10000), amf_uint32(hdr->minNits * 10000), amf_uint16(hdr->maxCll), amf_uint16(hdr->maxFall)};
+            must(AMF_VIDEO_ENCODER_HEVC_INPUT_HDR_METADATA, amf::AMFInterfacePtr(b));
+        }
+        for (auto& t : tune) if (enc_->SetProperty(t.first, t.second) != AMF_OK) printf("  refusé : %ls\n", t.first);
+        ok(enc_->Init(hdr ? amf::AMF_SURFACE_P010 : bgra ? amf::AMF_SURFACE_BGRA : amf::AMF_SURFACE_NV12, w, h), "réglages");
         stop_ = failed_ = false; busy_ = 0; th_ = std::thread([this] { loop(); });
     }
     void close() {
