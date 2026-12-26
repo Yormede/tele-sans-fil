@@ -122,7 +122,7 @@ private:
         CoInitializeEx(nullptr, COINIT_MULTITHREADED); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); timeBeginPeriod(1);
         { VirtualDisplay vd; try {
             if (set_.kind == Settings::Extend) vd.open(set_.w, set_.h, 60);
-            while (streaming_) { try { session(vd.device()); } catch (const std::exception& e) { fail(e.what()); } for (int i = 0; i < 30 && streaming_; ++i) Sleep(10); }   // verrouillage, changement de mode, UAC : on reprend
+            while (streaming_) { try { vd.ensure(); session(vd.device()); } catch (const std::exception& e) { fail(e.what()); } for (int i = 0; i < 30 && streaming_; ++i) Sleep(10); }   // verrouillage, changement de mode, UAC : on reprend
         } catch (const std::exception& e) { fail(e.what()); } }
         timeEndPeriod(1); CoUninitialize();
     }

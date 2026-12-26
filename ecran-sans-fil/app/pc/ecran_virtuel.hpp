@@ -33,9 +33,13 @@ public:
                 for (const auto& d : devices()) if (std::find(before.begin(), before.end(), d) == before.end()) name_ = d;
             }
             if (name_.empty()) throw std::runtime_error("L'écran virtuel n'apparaît pas dans Windows");
-            place(w, h, hz);
+            w_ = w; hz_ = hz; hh_ = h; place(w, h, hz);
+            // À la première utilisation, Windows peut encore détacher l'écran juste après : on attend qu'il soit stable.
+            for (int i = 0, ok = 0; i < 80 && ok < 15; ++i) { Sleep(100); if (attached()) ++ok; else { ok = 0; place(w, h, hz); } }
         } catch (...) { close(); throw; }
     }
+    bool attached() const { DISPLAY_DEVICEW d{sizeof d}; for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &d, 0); ++i) if (name_ == d.DeviceName) return (d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0; return false; }
+    void ensure() { if (h_ != INVALID_HANDLE_VALUE && !attached()) place(w_, hh_, hz_); }   // détaché entre-temps (Win+P, veille) : on le remet
     void close() {
         if (h_ == INVALID_HANDLE_VALUE) return;
         run_ = false; if (alive_.joinable()) alive_.join();
@@ -90,5 +94,5 @@ private:
         for (int i = 0; i < 50; ++i) { Sleep(100); if (EnumDisplaySettingsExW(name_.c_str(), ENUM_CURRENT_SETTINGS, &p, 0) && int(p.dmPelsWidth) == w && int(p.dmPelsHeight) == h) return; }
         throw std::runtime_error("L'écran virtuel n'a pas pris le mode demandé");
     }
-    HANDLE h_ = INVALID_HANDLE_VALUE; int index_ = -1; std::atomic<bool> run_{false}; std::thread alive_; std::wstring name_;
+    HANDLE h_ = INVALID_HANDLE_VALUE; int index_ = -1, w_ = 0, hh_ = 0, hz_ = 60; std::atomic<bool> run_{false}; std::thread alive_; std::wstring name_;
 };

@@ -111,6 +111,8 @@ private:
         if (live_) { if (cfg_.audio) audio(t); if (cfg_.video) video(t, clock); if (locked_) locked(t); }
         // Image arrivée trop longtemps après le son : la réserve de son est pleine et n'avance plus. On repart ensemble du présent.
         if (live_ && locked_ && sync_->state() != State::Playing && player_->hasAny() && int64_t(player_->newest()) - player_->readFrame() / kBlock > 400) { StreamConfig c = cfg_; live_ = false; configure(c); ++restarts_; }
+        // Après une interruption, le retard accumulé ne partirait qu'en plusieurs minutes : on repart ensemble du présent, en gardant la marge apprise.
+        if (live_ && late_) { late_ = false; lastCatch_ = t; const int64_t r = reach_, m = margin_; StreamConfig c = cfg_; live_ = false; configure(c); reach_ = r; margin_ = m; ++restarts_; }
         if (live_ && cfg_.audio && (!audioOk_ || out_.failed()) && t - lastFix_ > 1000000) { lastFix_ = t; StreamConfig c = cfg_; live_ = false; configure(c); }
         if (t - lastReport_ > 500000) { lastReport_ = t; report(); }
     }
@@ -186,6 +188,7 @@ private:
             const int64_t dip = dipSum_ / dipN_ - dipMin_; reach_ = std::max(dip, reach_ - 4000); const int64_t lag = outLag_.at(0.95);
             if (t - lastStall_ > 60000000 && margin_ > 8000) margin_ -= 500;
             s.setReserve(lag + reach_ + margin_, lag + 3000);
+            late_ = dipMin_ > lag + reach_ + margin_ + 300000 && t - lastCatch_ > 20000000;   // plus de 300 ms de retard inutile, même au creux
         }
         dipMin_ = INT64_MAX; dipSum_ = dipN_ = 0;
     }
@@ -217,7 +220,7 @@ public:
     int64_t lastArr_ = 0, gapMax_ = 0; int gaps_ = 0, packets_ = 0;
     int restarts_ = 0;   // reprises forcées, pour les essais
 private:
-    bool auto_ = false; int64_t margin_ = 8000, dipMin_ = 0, dipSum_ = 0, dipN_ = 0, tuneAt_ = 0, lastStall_ = 0, reach_ = 40000; int stallsSeen_ = 0;
+    bool auto_ = false, late_ = false; int64_t lastCatch_ = 0, margin_ = 8000, dipMin_ = 0, dipSum_ = 0, dipN_ = 0, tuneAt_ = 0, lastStall_ = 0, reach_ = 40000; int stallsSeen_ = 0;
     Window rtt_, decT_, total_, aTotal_, outLag_; Report rep_; uint32_t shown_ = 0, dropped_ = 0, gapAt_ = 0; int pings_ = 0;
     int64_t lastReal_ = 0, firstCap_ = INT64_MIN, gapSince_ = 0, lastStamp_ = 0, lastKey_ = 0, lastFix_ = 0, lastReport_ = 0, lastStatus_ = 0, nextPing_ = 0, err_ = 0, avgErr_ = 0, heardCap_ = 0, heardAt_ = 0;
 };
