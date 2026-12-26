@@ -1,18 +1,19 @@
 import { Genre, ecrireTrame, type Etat } from "../commun/trame.ts";
-import { Limiteur, lireDemande, type Debit, type Touche } from "../commun/actions.ts";
+import { Limiteur, lireDemande, type Encodeur, type Qualite, type Touche } from "../commun/actions.ts";
 
 /** Une capture en cours sur la télé. */
 export interface Capture {
   touche(touche: Touche): Promise<void>;
-  texte(texte: string): Promise<void>;
+  /** Rend les caractères que le clavier de la télé ne sait pas écrire. */
+  texte(texte: string): Promise<string[]>;
   imageCle(): Promise<void>;
   fermer(): Promise<void>;
   /** Se résout quand la capture s'arrête, quelle qu'en soit la raison. */
   readonly fin: Promise<string>;
 }
 export interface Paquet { genre: Genre; pts: number; data: Uint8Array }
-export interface Options { debit: Debit; son: boolean }
-export type Ouvrir = (options: Options, recevoir: (p: Paquet) => void, sonDisponible: (oui: boolean) => void) => Promise<Capture>;
+export interface Options { qualite: Qualite; son: boolean }
+export type Ouvrir = (options: Options, recevoir: (p: Paquet) => void, sonDisponible: (oui: boolean) => void, encodeur: (e: Encodeur) => void) => Promise<Capture>;
 export type Televiseur = { ouvrir: Ouvrir; allumee: () => Promise<boolean> };
 
 /** Le strict nécessaire d'un WebSocket, pour pouvoir tester sans réseau. */
@@ -40,7 +41,7 @@ export class Spectateur {
 export class Regie {
   #tele: Televiseur;
   #gens = new Set<Spectateur>();
-  #debit: Debit;
+  #qualite: Qualite; #encodeur: Encodeur = "logiciel";
   #capture: { c: Capture; options: Options } | null = null;
   #config: Uint8Array | null = null;
   #seq = 0;
@@ -53,8 +54,8 @@ export class Regie {
   #maintenant: () => number;
   #souffle: number; #delais: readonly number[];
 
-  constructor(tele: Televiseur, { debit = 8 as Debit, souffle = SOUFFLE, delais = DELAIS as readonly number[], maintenant = () => performance.now() } = {}) {
-    this.#tele = tele; this.#debit = debit; this.#souffle = souffle; this.#delais = delais; this.#maintenant = maintenant;
+  constructor(tele: Televiseur, { qualite = "equilibre" as Qualite, souffle = SOUFFLE, delais = DELAIS as readonly number[], maintenant = () => performance.now() } = {}) {
+    this.#tele = tele; this.#qualite = qualite; this.#souffle = souffle; this.#delais = delais; this.#maintenant = maintenant;
     this.#chien = setInterval(() => void this.#surveiller(), 2000);
     this.#chien.unref();
   }
@@ -86,9 +87,9 @@ export class Regie {
     switch (d.t) {
       case "cle": s.attendCle = true; this.#demanderCle(); break;
       case "touche": if (!c) return false; c.touche(d.touche).catch(() => {}); break;
-      case "texte": if (!c) return false; c.texte(d.texte).catch(() => {}); break;
+      case "texte": if (!c) return false; c.texte(d.texte).then((perdus) => this.#json(s, { t: "texte", perdus })).catch(() => {}); break;
       case "son": s.son = d.actif; this.#revoir(); this.#annoncer(); break;
-      case "debit": this.#debit = d.debit; this.#revoir(); this.#annoncer(); break;
+      case "qualite": this.#qualite = d.qualite; this.#revoir(); this.#annoncer(); break;
     }
     return true;
   }
@@ -105,7 +106,7 @@ export class Regie {
 
   #voulu(): Options | null {
     const actifs = [...this.#gens].filter((s) => s.visible || s.son);
-    return actifs.length && !this.#ferme ? { debit: this.#debit, son: actifs.some((s) => s.son) } : null;
+    return actifs.length && !this.#ferme ? { qualite: this.#qualite, son: actifs.some((s) => s.son) } : null;
   }
 
   #revoir(): void {
@@ -125,7 +126,7 @@ export class Regie {
         this.#aRevoir = false;
         const v = this.#voulu();
         const a = this.#capture;
-        if (a && (!v || v.debit !== a.options.debit || v.son !== a.options.son)) {
+        if (a && (!v || v.qualite !== a.options.qualite || v.son !== a.options.son)) {
           this.#capture = null;
           await a.c.fermer().catch(() => {});
           this.#aRevoir = true;
@@ -136,7 +137,7 @@ export class Regie {
         try {
           this.#config = null;
           for (const s of this.#gens) s.attendCle = true;
-          const c = await this.#tele.ouvrir(v, (p) => this.#diffuser(p), (disponible) => this.#tous({ t: "son", disponible }));
+          const c = await this.#tele.ouvrir(v, (p) => this.#diffuser(p), (disponible) => this.#tous({ t: "son", disponible }), (e) => { this.#encodeur = e; this.#annoncer(); });
           if (this.#ferme) { await c.fermer(); return; }
           this.#capture = { c, options: v };
           this.#derniereImage = this.#maintenant();
@@ -212,7 +213,7 @@ export class Regie {
   }
 
   #changer(e: Etat) { if (JSON.stringify(e) !== JSON.stringify(this.#etat)) { this.#etat = e; this.#tous(e); } }
-  #annoncer() { this.#tous({ t: "reglages", debit: this.#debit, son: [...this.#gens].some((s) => s.son), spectateurs: this.#gens.size }); }
+  #annoncer() { this.#tous({ t: "reglages", qualite: this.#qualite, encodeur: this.#encodeur, son: [...this.#gens].some((s) => s.son), spectateurs: this.#gens.size }); }
   #tous(e: Etat) { for (const s of this.#gens) this.#json(s, e); }
   #json(s: Spectateur, e: Etat) { s.lien.send(JSON.stringify(e)); }
 }

@@ -24,7 +24,7 @@
     <div class="barre">
       <span id="chiffres"></span>
       <button id="son" type="button" aria-pressed="false">Écouter ici</button>
-      <label><span>Débit </span><select id="debit" aria-label="Débit"><option value="2">2 Mbit/s</option><option value="4">4 Mbit/s</option><option value="8" selected>8 Mbit/s</option><option value="16">16 Mbit/s</option></select></label>
+      <label><span>Image </span><select id="qualite" aria-label="Netteté de l'image"></select></label>
       <button id="plein" type="button">Plein écran</button>
     </div>
     <p class="note" id="avis-son" role="status"></p>
@@ -62,6 +62,7 @@
         <button type="button" data-touche="entrer">Valider</button>
       </div>
     </form>
+    <p class="note" id="avis-texte" role="status"></p>
 
     <details class="clavier">
       <summary>Clavier du PC</summary>

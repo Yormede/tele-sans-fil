@@ -22,7 +22,7 @@ function banc(t: TestContext, { echecs = 0, allumee = true } = {}) {
       let ferme = false;
       const c: Capture = {
         fin: new Promise((r) => { j.tomber = (x) => { if (!ferme) { ferme = true; j.enMeme--; } r(x); }; }),
-        touche: async (x) => { j.touches.push(x); }, texte: async (x) => { j.textes.push(x); }, imageCle: async () => { j.cles++; },
+        touche: async (x) => { j.touches.push(x); }, texte: async (x) => { j.textes.push(x); return []; }, imageCle: async () => { j.cles++; },
         fermer: async () => { if (!ferme) { ferme = true; j.enMeme--; } j.fermetures++; await attendre(1); },
       };
       return c;
@@ -62,10 +62,10 @@ test("page masquée sans son : la capture s'arrête ; avec le son elle continue"
   a.dit({ t: "visible", actif: false }); await attendre(120); assert.equal(regie.captureActive, true);
   assert.equal(j.ouvertures.at(-1)!.son, true);
 });
-test("son et débit relancent la capture sans chevauchement", async (t) => {
+test("son et netteté relancent la capture sans chevauchement", async (t) => {
   const { j, page } = banc(t);
-  const a = page(); await attendre(10); a.dit({ t: "son", actif: true }); a.dit({ t: "debit", debit: 4 }); await attendre(30);
-  assert.deepEqual(j.ouvertures.at(-1), { debit: 4, son: true }); assert.equal(j.maxEnMeme, 1);
+  const a = page(); await attendre(10); a.dit({ t: "son", actif: true }); a.dit({ t: "qualite", qualite: "net" }); await attendre(30);
+  assert.deepEqual(j.ouvertures.at(-1), { qualite: "net", son: true }); assert.equal(j.maxEnMeme, 1);
 });
 test("réessaie après un échec et après une coupure", async (t) => {
   const { j, regie, page } = banc(t, { echecs: 2 });

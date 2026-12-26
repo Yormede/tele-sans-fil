@@ -57,7 +57,12 @@ export class Lecteur {
     if (this.#decodeur?.state === "configured" && codec === this.#codec) return true;
     if (this.#decodeur && this.#decodeur.state !== "closed") this.#decodeur.close();
     const d: VideoDecoder = new VideoDecoder({
-      output: (image) => { if (d === this.#decodeur) this.#images.push(image); else image.close(); },
+      output: (image) => {
+        if (d !== this.#decodeur) return image.close();
+        this.#images.push(image);
+        // Sans son à suivre, rien ne sert d'attendre le prochain rafraîchissement.
+        if (this.#synchro.horloge(this.#heureEntendue()) === null) this.#dessiner();
+      },
       error: (e) => { if (d === this.#decodeur) { console.warn("Décodeur vidéo :", e.message); this.#decodeur = null; this.#attendCle = true; this.#cle(); } },
     });
     d.configure({ codec, optimizeForLatency: true });
@@ -90,8 +95,9 @@ export class Lecteur {
     if (!retirer) return;
     const image = file[retirer - 1]!;
     const premiere = this.mesures.largeur === 0;
+    this.mesures.largeur = image.displayWidth; this.mesures.hauteur = image.displayHeight;
     if (this.#toile.width !== image.displayWidth || this.#toile.height !== image.displayHeight) {
-      this.#toile.width = this.mesures.largeur = image.displayWidth; this.#toile.height = this.mesures.hauteur = image.displayHeight;
+      this.#toile.width = image.displayWidth; this.#toile.height = image.displayHeight;
     }
     this.#ctx.drawImage(image, 0, 0);
     const horloge = this.#synchro.horloge(heure);

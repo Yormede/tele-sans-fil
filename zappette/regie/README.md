@@ -41,8 +41,27 @@ Ajoute l'adresse obtenue (`https://mon-pc.exemple.ts.net:8443`) dans `origines`,
 - `src/serveur` : `tele.ts` lance scrcpy-server 3.3.3 par le serveur adb du PC, `regie.ts` partage une seule capture entre les pages, `web.ts` sert la page et vérifie Host et Origin.
 - `src/page` : décodage WebCodecs. `src/commun` : liste des actions permises, trames, horloge commune du son et de l'image.
 - La page ne peut envoyer que les touches prévues et du texte : ni shell, ni fichiers, ni commande adb.
-- La capture démarre avec la première page visible et s'arrête 3 s après la dernière. Changer le débit ou activer le son la relance.
+- La capture démarre avec la première page visible et s'arrête 3 s après la dernière. Changer la netteté, ou activer ou couper le son, la relance : environ 1,3 s sans image ni touches, pour toutes les pages ouvertes.
 - scrcpy reste en 3.3.3 : c'est la dernière version gérée par la version stable de Tango (`@yume-chan`).
+- Le clavier TCL en français relit les touches en AZERTY : `azerty.ts` traduit le texte pour lui. Il ne sait pas écrire `-`, `'`, `_`, `"`, `&` ni les parenthèses ouvrantes (la page le dit), et é, è, à, ç perdent leur signe. Les autres claviers reçoivent le texte tel quel.
 - Les vidéos protégées par DRM peuvent sortir en noir. La page l'explique, rien n'est contourné.
+
+## Netteté et délai
+
+Certaines télés n'offrent aux applis aucun encodeur H.264 matériel. C'est le cas de la TCL 75Q7C : elle encode avec son processeur, et trop d'images demandées s'entassent jusqu'à 2,7 s de retard. La régie le détecte et demande moins d'images. Mesuré sur cette télé, accueil en défilement, PC sur le même réseau :
+
+| Netteté | Images/s | Délai médian | 95 % sous |
+| --- | --- | --- | --- |
+| Rapide, 360p | 24,7 | 43 ms | 86 ms |
+| Équilibré, 540p (par défaut) | 14,8 | 70 ms | 154 ms |
+| Net, 720p | 8,4 | 102 ms | 155 ms |
+| Très net, 1080p | 4,0 | 179 ms | 236 ms |
+
+Délai entre la capture de l'image sur la télé et son dessin dans la page, à 15 ms près, sans compter les dalles de la télé et du PC. Avec un encodeur matériel, les niveaux montent à 1080p60 ; ce cas n'a pas été testé.
+
+## Essayé, pas essayé
+
+- **Essayé sur une TCL 75Q7C :** image, flèches, OK, Retour, Accueil, volume, texte, changement de netteté, trois pages ouvertes à la fois. Le flux du son arrive.
+- **Pas vérifié :** le son à l'oreille et s'il reste audible sur la télé, les boutons Marche, Muet et Lecture / pause, les applis protégées par DRM, un vrai téléphone, l'accès hors de la maison.
 
 Tests : `npm test` et `npm run check`.

@@ -1,16 +1,16 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { AdbServerClient, type Adb } from "@yume-chan/adb";
 import { AdbScrcpyClient, AdbScrcpyExitedError, AdbScrcpyOptions3_3_3 } from "@yume-chan/adb-scrcpy";
 import { AdbServerNodeTcpConnector } from "@yume-chan/adb-server-node-tcp";
-import { AndroidKeyCode, AndroidKeyEventAction, AndroidKeyEventMeta } from "@yume-chan/scrcpy";
+import { type AndroidKeyCode, AndroidKeyEventAction, type AndroidKeyEventMeta } from "@yume-chan/scrcpy";
 import { ReadableStream } from "@yume-chan/stream-extra";
 import { Genre } from "../commun/trame.ts";
-import { TOUCHES } from "../commun/actions.ts";
+import { NIVEAUX, TOUCHES, type Encodeur } from "../commun/actions.ts";
+import { enAzerty, estClavierAzerty, type Appui } from "../commun/azerty.ts";
 import { scrcpyServeur } from "./scrcpy.ts";
 import type { Capture, Ouvrir, Televiseur } from "./regie.ts";
-
-const SUR_LA_TELE = "/data/local/tmp/regie-scrcpy.jar";
 
 function delai<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise((ok, non) => {
@@ -39,14 +39,28 @@ export function televiseur(serie: string, adbExe: string): Televiseur {
     return client.createAdb({ serial: serie });
   }
 
-  const ouvrir: Ouvrir = async (options, recevoir, sonDisponible) => {
+  const demander = (adb: Adb, ...commande: string[]) => delai(adb.subprocess.noneProtocol.spawnWaitText(commande), 5000, "").catch(() => "");
+  let encodeur: Encodeur | null = null;
+  const ouvrir: Ouvrir = async (options, recevoir, sonDisponible, annoncer) => {
     const jar = await scrcpyServeur();
     const adb = await delai(joindre(), 20_000, "La télé ne répond pas.");
     let scrcpy: Awaited<ReturnType<typeof lancer>> | undefined;
+    // Un nom par capture : en s'arrêtant, la précédente efface son fichier, parfois après l'envoi du nouveau.
+    const jarTele = `/data/local/tmp/regie-${randomBytes(4).toString("hex")}.jar`;
+    const pousser = () => AdbScrcpyClient.pushServer(adb, new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(jar)); c.close(); } }), jarTele);
     const lancer = async () => {
-      await AdbScrcpyClient.pushServer(adb, new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(jar)); c.close(); } }), SUR_LA_TELE);
-      return AdbScrcpyClient.start(adb, SUR_LA_TELE, new AdbScrcpyOptions3_3_3<true>({
-        video: true, videoCodec: "h264", videoBitRate: options.debit * 1_000_000, maxSize: 1920, maxFps: 60,
+      if (!encodeur) {
+        await pousser();
+        const liste = await AdbScrcpyClient.getEncoders(adb, jarTele, new AdbScrcpyOptions3_3_3({ cleanup: false }));
+        encodeur = liste.some((e) => e.type === "video" && e.codec === "h264" && e.hardwareType === "hardware") ? "materiel" : "logiciel";
+        console.log(`Encodeur H.264 de la télé : ${encodeur}`);
+      }
+      annoncer(encodeur);
+      const niveau = NIVEAUX[encodeur][options.qualite];
+      await pousser();
+      return AdbScrcpyClient.start(adb, jarTele, new AdbScrcpyOptions3_3_3<true>({
+        video: true, videoCodec: "h264", videoBitRate: niveau.debit * 1_000_000, maxSize: niveau.taille, maxFps: niveau.images,
+        videoCodecOptions: encodeur === "logiciel" ? "priority=0,latency=1,complexity=0" : "priority=0,latency=1",
         // « playback » avec copie : la télé garde son propre son (Android 13 et plus).
         audio: options.son, audioCodec: "opus", audioBitRate: 128_000, audioSource: "playback", audioDup: true,
         control: true, clipboardAutosync: false,
@@ -54,6 +68,7 @@ export function televiseur(serie: string, adbExe: string): Televiseur {
         powerOn: false, stayAwake: false, powerOffOnClose: false, showTouches: false,
       }));
     };
+    const lectureClavier = Promise.all([demander(adb, "settings", "get", "secure", "default_input_method"), demander(adb, "getprop", "persist.sys.locale")]);
     const lancement = lancer();
     try { scrcpy = await delai(lancement, 15_000, "La capture n'a pas démarré à temps."); }
     catch (e) {
@@ -96,14 +111,34 @@ export function televiseur(serie: string, adbExe: string): Televiseur {
     }).catch(() => sonDisponible(false));
 
     const clavier = s.controller!;
+    const azerty = estClavierAzerty(...await lectureClavier);
+    const evenement = (keyCode: number, action: AndroidKeyEventAction, metaState: number) =>
+      clavier.injectKeyCode({ keyCode: keyCode as AndroidKeyCode, action, metaState: metaState as AndroidKeyEventMeta, repeat: 0 });
+    const appuyer = async ({ code, avec }: Appui) => {
+      const modif = avec === "maj" ? { code: 59, meta: 0x41 } : avec === "altgr" ? { code: 58, meta: 0x22 } : null;
+      const meta = modif?.meta ?? 0;
+      // Sans pause de part et d'autre, le clavier TCL perd parfois « @ » (60 ms ne suffisent pas).
+      const pause = () => avec === "altgr" ? new Promise((r) => setTimeout(r, 300)) : undefined;
+      await pause();
+      if (modif) await evenement(modif.code, AndroidKeyEventAction.Down, meta);
+      await pause();
+      await evenement(code, AndroidKeyEventAction.Down, meta);
+      await evenement(code, AndroidKeyEventAction.Up, meta);
+      await pause();
+      if (modif) await evenement(modif.code, AndroidKeyEventAction.Up, 0);
+    };
+    // Une action à la fois, sinon deux textes envoyés de près se mélangent.
+    let file: Promise<unknown> = Promise.resolve();
+    const aLaSuite = <T>(f: () => Promise<T>): Promise<T> => { const p = file.then(f); file = p.catch(() => {}); return p; };
     const capture: Capture = {
       fin, fermer,
-      async touche(t) {
-        const base = { keyCode: TOUCHES[t] as AndroidKeyCode, repeat: 0, metaState: AndroidKeyEventMeta.None };
-        await clavier.injectKeyCode({ ...base, action: AndroidKeyEventAction.Down });
-        await clavier.injectKeyCode({ ...base, action: AndroidKeyEventAction.Up });
-      },
-      texte: (t) => clavier.injectText(t),
+      touche: (t) => aLaSuite(() => appuyer({ code: TOUCHES[t] })),
+      texte: (t) => aLaSuite(async () => {
+        if (!azerty) { await clavier.injectText(t); return []; }
+        const { appuis, perdus } = enAzerty(t);
+        for (const a of appuis) await appuyer(a);
+        return perdus;
+      }),
       imageCle: () => clavier.resetVideo(),
     };
     return capture;

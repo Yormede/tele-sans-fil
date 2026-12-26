@@ -1,10 +1,10 @@
-import { TOUCHES, type Demande, type Touche } from "../commun/actions.ts";
+import { NIVEAUX, TOUCHES, type Demande, type Qualite, type Touche } from "../commun/actions.ts";
 import { Genre, lireTrame, type Etat } from "../commun/trame.ts";
 import { Lecteur } from "./lecteur.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const cadre = $("cadre"), message = $("message"), noir = $("noir"), chiffres = $("chiffres"), avisSon = $("avis-son");
-const boutonSon = $<HTMLButtonElement>("son"), debit = $<HTMLSelectElement>("debit"), champ = $<HTMLInputElement>("texte"), directe = $<HTMLInputElement>("directe");
+const boutonSon = $<HTMLButtonElement>("son"), qualite = $<HTMLSelectElement>("qualite"), champ = $<HTMLInputElement>("texte"), directe = $<HTMLInputElement>("directe");
 
 let ws: WebSocket | null = null, essais = 0, sonVoulu = false, relance = 0;
 let dernierVu = 0, accuse = 0;
@@ -48,8 +48,11 @@ function etat(e: Etat) {
       else dire(`${e.detail ?? "La télé ne répond pas."} Nouvel essai en cours.`);
       break;
     case "reglages":
-      debit.value = String(e.debit);
-      $("spectateurs").textContent = e.spectateurs > 1 ? `${e.spectateurs} appareils regardent, le débit est commun.` : "";
+      qualite.replaceChildren(...Object.entries(NIVEAUX[e.encodeur]).map(([cle, n]) => new Option(`${n.nom}, ${n.taille * 9 / 16}p à ${n.images} i/s`, cle, false, cle === e.qualite)));
+      $("spectateurs").textContent = e.spectateurs > 1 ? `${e.spectateurs} appareils regardent, la netteté est commune.` : "";
+      break;
+    case "texte":
+      $("avis-texte").textContent = e.perdus.length ? `Le clavier de la télé ne sait pas écrire : ${[...new Set(e.perdus)].join(" ")}` : "";
       break;
     case "son":
       if (sonVoulu) avisSon.textContent = e.disponible ? "La télé garde son propre son. Certaines applis refusent la copie du leur." : "La télé n'a pas donné accès à son audio.";
@@ -67,7 +70,7 @@ function appuyer(t: Touche) {
 for (const b of document.querySelectorAll<HTMLButtonElement>("[data-touche]")) b.addEventListener("click", () => appuyer(b.dataset.touche as Touche));
 
 $("saisie").addEventListener("submit", (e) => { e.preventDefault(); if (champ.value) { envoyer({ t: "texte", texte: champ.value }); champ.value = ""; } });
-debit.addEventListener("change", () => envoyer({ t: "debit", debit: Number(debit.value) as 2 | 4 | 8 | 16 }));
+qualite.addEventListener("change", () => envoyer({ t: "qualite", qualite: qualite.value as Qualite }));
 $("plein").addEventListener("click", () => {
   const toile = $<HTMLCanvasElement>("ecran");
   if (document.fullscreenElement) void document.exitFullscreen();
@@ -92,7 +95,7 @@ const RACCOURCIS: Record<string, Touche> = {
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
   const cible = e.target as HTMLElement;
-  if (cible === champ || cible === debit) return;
+  if (cible === champ || cible === qualite) return;
   // Un bouton atteint avec Tab garde son Entrée et son Espace.
   if ((e.key === "Enter" || e.key === " ") && cible.matches("button:focus-visible, summary, input")) return;
   if (directe.checked && (e.key.length === 1 || e.key === "Backspace" || e.key === "Enter")) {
@@ -109,7 +112,7 @@ document.addEventListener("click", (e) => { const b = (e.target as HTMLElement).
 document.addEventListener("visibilitychange", () => { envoyer({ t: "visible", actif: !document.hidden }); if (!document.hidden && ws?.readyState === WebSocket.CLOSED) connecter(); });
 setInterval(() => {
   const m = lecteur.mesures;
-  chiffres.textContent = m.largeur ? `${m.largeur} × ${m.hauteur}, ${Math.round(m.ips)} images/s, ${m.mbits.toFixed(1).replace(".", ",")} Mbit/s` : "";
+  chiffres.textContent = m.largeur ? `${m.largeur} × ${m.hauteur}, ${m.ips < 0.5 ? "image fixe" : `${Math.round(m.ips)} images/s, ${m.mbits.toFixed(1).replace(".", ",")} Mbit/s`}` : "";
 }, 1000);
 
 actifs(false);

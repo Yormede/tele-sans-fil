@@ -1,3 +1,5 @@
+import type { Encodeur, Qualite } from "./actions.ts";
+
 /** Trame binaire serveur vers page : genre (1), réservé (3), numéro (4), horodatage en µs (8), données. */
 export const Genre = { configVideo: 1, imageCle: 2, image: 3, son: 5 } as const;
 export type Genre = (typeof Genre)[keyof typeof Genre];
@@ -18,5 +20,6 @@ export function lireTrame(brut: ArrayBuffer): Trame {
 
 export type Etat =
   | { t: "etat"; etat: "demarrage" | "direct" | "veille" | "erreur"; detail?: string }
-  | { t: "reglages"; debit: number; son: boolean; spectateurs: number }
+  | { t: "reglages"; qualite: Qualite; encodeur: Encodeur; son: boolean; spectateurs: number }
+  | { t: "texte"; perdus: string[] }
   | { t: "son"; disponible: boolean };

@@ -12,7 +12,7 @@ test("tout le reste est refusé", () => {
     { t: "touche", touche: "26" }, { t: "touche", touche: 26 }, { t: "touche", touche: "__proto__" }, { t: "touche", touche: "constructor" }, { t: "touche" },
     { t: "shell", commande: "ls" }, { t: "adb", args: ["reboot"] }, { t: "constructor", x: 1 }, { t: "__proto__", x: 1 },
     { t: "touche", touche: "ok", commande: "ls" }, { t: "cle", x: 1 }, { t: "app", nom: "x" },
-    { t: "debit", debit: 3 }, { t: "debit", debit: "8" }, { t: "debit", debit: 800 }, { t: "son", actif: 1 }, { t: "vu", seq: -1 }, { t: "vu", seq: 1.5 },
+    { t: "qualite", qualite: "4k" }, { t: "qualite", qualite: "toString" }, { t: "qualite", qualite: 8 }, { t: "debit", debit: 8 }, { t: "son", actif: 1 }, { t: "vu", seq: -1 }, { t: "vu", seq: 1.5 },
     { t: "texte", texte: "" }, { t: "texte", texte: "a\nb" }, { t: "texte", texte: "\u0000" }, { t: "texte", texte: "x".repeat(301) }, { t: "texte", texte: ["a"] },
     [], null, "ok", 3, {},
   ]) assert.equal(lire(o), null, JSON.stringify(o));
