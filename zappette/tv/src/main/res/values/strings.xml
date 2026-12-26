@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Zappette TV</string>
+    <string name="app_name">Zappette</string>
     <string name="ready">Zappette est prête</string>
     <string name="hint">Sur ton téléphone : Partager, puis Zappette. La vidéo s\'ouvre ici.</string>
     <string name="resume">Reprendre « %1$s »</string>
