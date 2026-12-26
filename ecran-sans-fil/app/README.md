@@ -29,6 +29,8 @@ OPENSSL=chemin/openssl CLE=chemin/tele.keystore sh construire-tele.sh
 
 - Essayé sur une seule télé Google TV (Android 14). Le retard du son y est d'environ 115 ms, ce qui fixe le minimum du mode verrouillé.
 - Le débit est complété jusqu'à 60 Mbit/s pendant la diffusion : à faible débit, le Wi-Fi de cette télé se figeait près de 100 ms par seconde. Réglage `fillKbps` dans `pc/moteur.hpp`, 0 pour le couper.
-- Une heure en continu sur la télé : pas encore essayé.
+- Une heure en continu en 3840x2160 à 60 images/s sur la télé, mode rapide : connexion tenue, 38 ms de la capture à l'affichage prévu par Android (sans la dalle), 140 images sautées sur environ 215 900, toutes pendant deux coupures brèves du réseau.
+- Mode verrouillé : 230 à 320 ms au départ, puis le retard baisse lentement. Pas encore essayé une heure sur la télé.
+- Si l'image reste figée à l'ouverture, revenir à l'accueil de la télé puis rouvrir l'appli : vu une fois, juste après un redémarrage de l'accueil.
 - Encodage essayé avec une puce AMD (AMF ou Media Foundation) et une carte NVIDIA (NVENC, y compris quand l'écran est branché sur une autre carte). Intel pas encore essayé.
 - Écrans pivotés non gérés.
