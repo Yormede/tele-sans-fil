@@ -3,3 +3,4 @@ dist/
 vendor/
 captures/
 config.json
+journal.txt

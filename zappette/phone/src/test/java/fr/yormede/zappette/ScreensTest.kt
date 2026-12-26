@@ -64,14 +64,14 @@ class ScreensTest {
     }
     @Test fun pairingCode() {
         var code = ""
-        shot("code") { TvScreen(tv, emptyList(), PairState.Code("h", "n", "Ce code ne correspond pas à celui affiché sur la télé."), Modifier, { _, _ -> }, { code = it }, {}, "", { true }) }
+        shot("code") { TvScreen(tv, emptyList(), PairState.Code("h", "n", "Ce code ne correspond pas à celui affiché sur la télé."), Modifier, { _, _ -> }, { code = it }, {}, "", {}) }
         rule.onNodeWithText("Code affiché").performTextInput("e2 a1-b2zz")
         rule.onNodeWithText("Valider").performClick()
         assertEquals("E2A1B2", code)
     }
     @Test fun watchScreen() {
         val opened = mutableListOf<String>()
-        shot("tele") { TvScreen(tv, emptyList(), PairState.Idle(), Modifier, { _, _ -> }, {}, {}, "https://pc.exemple.ts.net:8443/", { opened += it; true }) }
+        shot("tele") { TvScreen(tv, emptyList(), PairState.Idle(), Modifier, { _, _ -> }, {}, {}, "https://pc.exemple.ts.net:8443/", { opened += it }) }
         rule.onNodeWithText("Voir l'écran").performClick()
         rule.onNodeWithText("Adresse de la régie").performTextReplacement("intent://x")
         rule.onNodeWithText("Voir l'écran").performClick()
@@ -79,6 +79,17 @@ class ScreensTest {
         rule.onNodeWithText("Adresse de la régie").performTextReplacement("pc:8443")
         rule.onNodeWithText("Voir l'écran").performClick()
         assertEquals(listOf("https://pc.exemple.ts.net:8443/", "https://pc:8443"), opened)
+    }
+    @Test fun regieWithoutTailscale() {
+        var tailscale = 0; var retry = 0
+        shot("regie_tailscale", night = true) { RegieProblem(RegieFailure.TAILSCALE, true, { tailscale++ }, { retry++ }, {}) }
+        rule.onNodeWithText("Tailscale n'est pas connecté").assertIsDisplayed()
+        rule.onNodeWithText("Ouvrir Tailscale").performClick(); rule.onNodeWithText("Réessayer").performClick()
+        assertEquals(1, tailscale); assertEquals(1, retry)
+    }
+    @Test fun regiePcOff() {
+        shot("regie_pc") { RegieProblem(RegieFailure.PC, true, {}, {}, {}) }
+        rule.onNodeWithText("Le PC ne répond pas").assertIsDisplayed(); rule.onNodeWithText("Ouvrir Tailscale").assertDoesNotExist()
     }
     @Test fun videos() = shot("videos", night = true) { VideosScreen(true, listOf(Video("a", "Vacances.mkv", 5_025_000, 4_200_000_000)), Modifier, {}, {}, {}) { null } }
     @Test fun sendFailure() = shot("envoi") { SendCard("Un titre", "TCL 75Q7C", SendState.Failed("La télé ne connaît pas encore ce téléphone. Il faut l'associer.", true), true, {}, {}, {}, {}) }
@@ -108,6 +119,30 @@ class ActivitiesTest {
     @Test fun internalSendCannotBeForged() {
         val intent = Intent(context, ShareActivity::class.java).setAction("fr.yormede.zappette.ENVOI").putExtra("u", "content://x")
         Robolectric.buildActivity(ShareActivity::class.java, intent).setup().use { assertNull(shadowOf(it.get()).nextStartedActivity) }
+    }
+    @Test fun regieOpensInsideTheApp() {
+        RegieActivity.open(context, "https://pc.exemple.ts.net:8443/")
+        val intent = shadowOf(context).nextStartedActivity
+        assertEquals(RegieActivity::class.java.name, intent.component!!.className)
+        Robolectric.buildActivity(RegieActivity::class.java, intent).setup().use {
+            assertFalse(it.get().isFinishing)
+            assertEquals("https://pc.exemple.ts.net:8443/", shadowOf(it.get().web).lastLoadedUrl)
+            assertTrue(it.get().web.settings.userAgentString.contains("Zappette/"))
+        }
+    }
+    @Test fun regieLinks() {
+        val regie = "https://pc.exemple.ts.net:8443/"
+        assertEquals(RegieLink.STAY, regieLink(regie, "https://pc.exemple.ts.net:8443/x"))
+        assertEquals(RegieLink.BROWSER, regieLink(regie, "zappette:navigateur"))
+        assertEquals(RegieLink.OUTSIDE, regieLink(regie, "https://www.netflix.com/"))
+        assertEquals(RegieLink.OUTSIDE, regieLink(regie, "https://pc.exemple.ts.net/"))
+        for (u in listOf("intent://x#Intent;end", "file:///data/x", "javascript:alert(1)", "http://www.netflix.com/")) assertEquals(u, RegieLink.REFUSED, regieLink(regie, u))
+    }
+    @Test fun regieFailures() {
+        assertEquals(RegieFailure.TAILSCALE, regieFailure("https://pc.exemple.ts.net:8443/", vpn = false))
+        assertEquals(RegieFailure.PC, regieFailure("https://pc.exemple.ts.net:8443/", vpn = true))
+        assertEquals(RegieFailure.PC, regieFailure("http://192.168.1.50:8790/", vpn = false))
+        assertEquals(RegieFailure.TAILSCALE, regieFailure("https://100.64.1.2:8443/", vpn = false))
     }
     @Test fun browserOpens() { Robolectric.buildActivity(BrowserActivity::class.java).setup().use { assertFalse(it.get().isFinishing) } }
     @Test fun identityAndHistorySurviveRestart() {

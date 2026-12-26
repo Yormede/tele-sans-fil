@@ -1,8 +1,8 @@
 import { Genre, type Trame } from "../commun/trame.ts";
 import { Synchro } from "../commun/synchro.ts";
+import { Noir, estNoire } from "../commun/noir.ts";
 
 const FILE_DECODEUR_MAX = 12; // images en attente : au-delà on saute au direct
-const NOIR = 5000;            // ms d'image noire avant d'expliquer pourquoi
 
 export interface Mesures { ips: number; mbits: number; largeur: number; hauteur: number; sauts: number; recalages: number; ecartSonImage: number | null; reserveSon: number; paquetsSon: number; attenteDecodeur: number; dernierPts: number }
 
@@ -25,7 +25,7 @@ export class Lecteur {
   #programmes = new Set<AudioBufferSourceNode>();
   #compteImages = 0; #compteOctets = 0; #debutCompte = performance.now();
   #temoin = new OffscreenCanvas(16, 9).getContext("2d", { willReadFrequently: true })!;
-  #noirDepuis = 0; #dernierTemoin = 0;
+  #noir = new Noir(); #aVoir = false;
 
   constructor(toile: HTMLCanvasElement, demanderCle: () => void) {
     this.#toile = toile; this.#demanderCle = demanderCle;
@@ -34,7 +34,10 @@ export class Lecteur {
     requestAnimationFrame(boucle);
   }
 
-  static get possible() { return "VideoDecoder" in globalThis; }
+  static async possible(): Promise<boolean> {
+    if (!("VideoDecoder" in globalThis)) return false;
+    return VideoDecoder.isConfigSupported({ codec: "avc1.42c028" }).then((r) => r.supported === true, () => false);
+  }
   static get sonPossible() { return "AudioDecoder" in globalThis; }
 
   recevoir(t: Trame): void {
@@ -80,7 +83,7 @@ export class Lecteur {
   }
   #cle() { const m = performance.now(); if (m - this.#derniereDemande > 500) { this.#derniereDemande = m; this.#demanderCle(); } }
 
-  nouvelleCapture(): void { this.#viderImages(); this.#couperSon(); this.#synchro.nouvelleCapture(); this.#attendCle = true; }
+  nouvelleCapture(): void { this.#noir.oublier(); this.#aVoir = false; this.surNoir(false); this.#viderImages(); this.#couperSon(); this.#synchro.nouvelleCapture(); this.#attendCle = true; }
   #viderImages() { for (const i of this.#images) i.close(); this.#images = []; }
 
   #heureEntendue(): number { const a = this.#audio; return a ? a.currentTime - (a.outputLatency || a.baseLatency || 0) : 0; }
@@ -104,7 +107,7 @@ export class Lecteur {
     this.mesures.ecartSonImage = horloge === null ? null : (horloge - image.timestamp) / 1000;
     this.mesures.dernierPts = image.timestamp;
     this.#compteImages++;
-    this.#surveillerNoir(image);
+    this.#aVoir = true;
     for (const i of file.splice(0, retirer)) i.close();
     this.surImage?.(this.mesures.dernierPts);
     if (premiere) this.surPremiereImage();
@@ -115,22 +118,15 @@ export class Lecteur {
     this.mesures.recalages = this.#synchro.recalages;
     this.mesures.attenteDecodeur = (this.#decodeur?.decodeQueueSize ?? 0) + this.#images.length;
     if (duree < 1000) return;
+    // On regarde ce qui est affiché, une fois par seconde : une image seule entre deux contrôles compte aussi.
+    if (this.#aVoir) {
+      this.#aVoir = false;
+      this.#temoin.drawImage(this.#toile, 0, 0, 16, 9);
+      this.#noir.image(estNoire(this.#temoin.getImageData(0, 0, 16, 9).data), m);
+    }
+    this.surNoir(this.#noir.dure(m));
     this.mesures.ips = (this.#compteImages * 1000) / duree; this.mesures.mbits = (this.#compteOctets * 8) / duree / 1000;
     this.#compteImages = this.#compteOctets = 0; this.#debutCompte = m;
-  }
-
-  #surveillerNoir(image: VideoFrame) {
-    const m = performance.now();
-    if (m - this.#dernierTemoin < 1000) return;
-    this.#dernierTemoin = m;
-    this.#temoin.drawImage(image, 0, 0, 16, 9);
-    const p = this.#temoin.getImageData(0, 0, 16, 9).data;
-    let noirs = 0;
-    for (let i = 0; i < p.length; i += 4) if (p[i]! < 12 && p[i + 1]! < 12 && p[i + 2]! < 12) noirs++;
-    // Des sous-titres ou une barre de lecture peuvent rester visibles par-dessus.
-    if (noirs < 144 * 0.9) { this.#noirDepuis = 0; this.surNoir(false); return; }
-    this.#noirDepuis ||= m;
-    if (m - this.#noirDepuis >= NOIR) this.surNoir(true);
   }
 
   /** À appeler depuis un clic : les navigateurs refusent le son autrement. */

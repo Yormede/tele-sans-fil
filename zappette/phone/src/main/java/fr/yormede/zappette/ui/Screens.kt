@@ -192,12 +192,12 @@ fun regieUrl(text: String): String? {
 }
 
 @Composable
-private fun WatchSection(regie: String, onWatch: (String) -> Boolean) {
+private fun WatchSection(regie: String, onWatch: (String) -> Unit) {
     var address by rememberSaveable(regie) { mutableStateOf(regie) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     fun open() {
         val url = regieUrl(address)
-        error = when { url == null -> "Cette adresse n'est pas valable."; onWatch(url) -> null; else -> "Aucun navigateur trouvé sur le téléphone." }
+        if (url == null) error = "Cette adresse n'est pas valable." else { error = null; onWatch(url) }
     }
     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Écran à distance", style = MaterialTheme.typography.titleMedium)
@@ -211,7 +211,7 @@ private fun WatchSection(regie: String, onWatch: (String) -> Boolean) {
 }
 
 @Composable
-fun TvScreen(tv: Tv, found: List<FoundTv>, state: PairState, modifier: Modifier, onStart: (String, String) -> Unit, onCode: (String) -> Unit, onCancel: () -> Unit, regie: String, onWatch: (String) -> Boolean) {
+fun TvScreen(tv: Tv, found: List<FoundTv>, state: PairState, modifier: Modifier, onStart: (String, String) -> Unit, onCode: (String) -> Unit, onCancel: () -> Unit, regie: String, onWatch: (String) -> Unit) {
     var host by rememberSaveable(tv.host) { mutableStateOf(tv.host) }
     var code by rememberSaveable(state is PairState.Code) { mutableStateOf("") }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

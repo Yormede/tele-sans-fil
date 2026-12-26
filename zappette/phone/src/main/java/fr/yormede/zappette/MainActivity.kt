@@ -224,8 +224,7 @@ private fun TvTab(modifier: Modifier) {
         regie = regie,
         onWatch = { url ->
             Store.saveRegie(url)
-            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); true }
-            catch (_: android.content.ActivityNotFoundException) { false }
+            RegieActivity.open(context, url)
         },
     )
 }

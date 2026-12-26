@@ -10,6 +10,7 @@ import { Genre } from "../commun/trame.ts";
 import { NIVEAUX, TOUCHES, type Encodeur } from "../commun/actions.ts";
 import { enAzerty, estClavierAzerty, type Appui } from "../commun/azerty.ts";
 import { scrcpyServeur } from "./scrcpy.ts";
+import { COMMANDE_APPLI, COMMANDE_MEDIA, lireAppli, lireMedia } from "./releve.ts";
 import type { Capture, Ouvrir, Televiseur } from "./regie.ts";
 
 function delai<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
@@ -144,12 +145,22 @@ export function televiseur(serie: string, adbExe: string): Televiseur {
     return capture;
   };
 
+  // Un seul lien pour toutes les petites commandes : le rouvrir chaque seconde coûterait plus que la commande.
+  let lien: Promise<Adb> | null = null;
+  async function lancer(commande: string, ms = 5000): Promise<string> {
+    const l = lien ??= delai(joindre(), 10_000, "La télé ne répond pas.");
+    try { return await delai(l.then((adb) => adb.subprocess.noneProtocol.spawnWaitText(commande)), ms, "La télé ne répond pas."); }
+    catch (e) {
+      if (lien === l) { lien = null; void l.then((adb) => adb.close()).catch(() => {}); }
+      throw e;
+    }
+  }
+
   return {
-    ouvrir,
-    async allumee() {
-      const adb = await delai(client.createAdb({ serial: serie }), 5000, "La télé ne répond pas.");
-      try { return /mWakefulness=Awake/.test(await delai(adb.subprocess.noneProtocol.spawnWaitText(["dumpsys", "power"]), 5000, "")); }
-      finally { await adb.close(); }
-    },
+    ecran: { ouvrir },
+    releve: async () => lireAppli(await lancer(COMMANDE_APPLI, 3000)),
+    media: async (appli) => lireMedia(await lancer(COMMANDE_MEDIA), appli),
+    // Le code vient de la liste fermée TOUCHES, jamais du navigateur.
+    touche: async (t) => { await lancer(`input keyevent ${TOUCHES[t]}`); },
   };
 }

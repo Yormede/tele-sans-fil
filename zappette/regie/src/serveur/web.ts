@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -9,15 +10,29 @@ const FICHIERS: Record<string, [string, string]> = {
   "/": ["public/index.html", "text/html"],
   "/style.css": ["public/style.css", "text/css"],
   "/icone.svg": ["public/icone.svg", "image/svg+xml"],
+  "/manifeste.webmanifest": ["public/manifeste.webmanifest", "application/manifest+json"],
+  "/service.js": ["public/service.js", "text/javascript"],
+  "/icone-192.png": ["public/icone-192.png", "image/png"],
+  "/icone-512.png": ["public/icone-512.png", "image/png"],
+  "/icone-pleine-512.png": ["public/icone-pleine-512.png", "image/png"],
   "/page/page.js": ["dist/page/page.js", "text/javascript"],
   "/page/lecteur.js": ["dist/page/lecteur.js", "text/javascript"],
   "/commun/actions.js": ["dist/commun/actions.js", "text/javascript"],
+  "/commun/applis.js": ["dist/commun/applis.js", "text/javascript"],
+  "/commun/noir.js": ["dist/commun/noir.js", "text/javascript"],
   "/commun/trame.js": ["dist/commun/trame.js", "text/javascript"],
   "/commun/synchro.js": ["dist/commun/synchro.js", "text/javascript"],
 };
 const RACINE = new URL("../../", import.meta.url);
+/** Empreinte de tout ce qui est servi. Une page installée peut rester ouverte des jours : elle se recharge si l'empreinte change. */
+async function empreinte(): Promise<string> {
+  const h = createHash("sha256");
+  for (const [fichier] of Object.values(FICHIERS)) h.update(await readFile(new URL(fichier, RACINE)).catch(() => ""));
+  return h.digest("hex").slice(0, 16);
+}
 
 export function serveurWeb(regie: Regie, origines: () => readonly string[]): Server {
+  const version = empreinte();
   const http = createServer((req, res) => {
     const refuser = (code: number) => { res.writeHead(code, { "content-type": "text/plain; charset=utf-8" }).end(code === 404 ? "Introuvable" : "Refusé"); };
     if (!hoteAdmis(req.headers.host, origines())) return refuser(403);
@@ -27,8 +42,8 @@ export function serveurWeb(regie: Regie, origines: () => readonly string[]): Ser
     const [fichier, type] = FICHIERS[chemin]!;
     readFile(new URL(fichier, RACINE)).then((corps) => {
       res.writeHead(200, {
-        "content-type": `${type}; charset=utf-8`, "cache-control": "no-cache", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-        "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "content-type": type.startsWith("image/png") ? type : `${type}; charset=utf-8`, "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+        "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       }).end(req.method === "HEAD" ? undefined : corps);
     }, () => refuser(404));
   });
@@ -51,7 +66,9 @@ export function serveurWeb(regie: Regie, origines: () => readonly string[]): Ser
   function brancher(r: Regie, ws: WebSocket) {
     vivants.add(ws);
     ws.on("pong", () => vivants.add(ws));
-    const s = r.ajouter({ send: (d) => { if (ws.readyState === ws.OPEN) ws.send(d); }, close: () => ws.terminate() });
+    const send = (d: string | Uint8Array) => { if (ws.readyState === ws.OPEN) ws.send(d); };
+    void version.then((v) => send(JSON.stringify({ t: "version", version: v })));
+    const s = r.ajouter({ send, close: () => ws.terminate() });
     ws.on("message", (d, binaire) => { vivants.add(ws); if (!binaire) r.message(s, d.toString()); });
     ws.on("error", () => {});
     ws.on("close", () => r.retirer(s));

@@ -1,3 +1,4 @@
 # Les scripts Windows demandent des fins de ligne CRLF.
 *.bat text eol=crlf
+*.cmd text eol=crlf
 *.jar binary

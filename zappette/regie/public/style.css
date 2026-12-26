@@ -11,9 +11,21 @@ main { display: grid; gap: 20px; padding-bottom: 24px; }
 #cadre { position: relative; aspect-ratio: 16 / 9; background: #000; overflow: hidden; }
 #ecran { width: 100%; height: 100%; object-fit: contain; display: block; }
 .attente #ecran { opacity: .25; }
-#message, #noir { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 20px; text-wrap: balance; }
-#noir { gap: 6px; padding-inline: max(20px, 14%); pointer-events: none; }
-#noir p { color: var(--doux); font-size: .9rem; }
+#message { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 20px; text-wrap: balance; }
+.sans-image #ecran { visibility: hidden; }
+/* L'image noire n'apprend rien : la télécommande de lecture prend sa place. */
+#protege { position: absolute; inset: 0; background: var(--bloc); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px 16px; text-align: center; }
+#protege p { color: var(--doux); font-size: .875rem; }
+#protege p:empty, #protege strong:empty { display: none; }
+#p-titre { font-size: 1.125rem; font-weight: 600; line-height: 1.25; text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+#p-etat { font-variant-numeric: tabular-nums; }
+.lecture { display: flex; gap: 8px; margin: 8px 0; }
+.lecture button { width: 48px; min-height: 48px; padding: 0; border-radius: 50%; }
+.lecture svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; margin: auto; }
+#ouvrir { color: var(--ambre); font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 12px; }
+#cadre:has(#protege:not([hidden])) { aspect-ratio: auto; min-height: 244px; }
+#cadre:has(#protege:not([hidden])) #ecran { position: absolute; }
+.sans-image + .barre { visibility: hidden; }
 .barre { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px 4px; }
 #chiffres { flex: 1 0 100%; color: var(--doux); font-size: .85rem; font-variant-numeric: tabular-nums; min-height: 1.3em; }
 .note { color: var(--doux); font-size: .85rem; padding: 0 16px; }
@@ -27,12 +39,12 @@ button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--ambre); outline-offset: 2px; }
 #son[aria-pressed="true"] { background: var(--ambre); color: var(--sur-ambre); }
 .barre button, .barre select { min-height: 40px; font-size: .9rem; padding: 0 12px; }
-.barre label { font-size: .9rem; color: var(--doux); }
-.barre select { color: var(--texte); }
+.barre label { flex: 1; min-width: 0; font-size: .9rem; color: var(--doux); }
+.barre select { color: var(--texte); width: 100%; max-width: 220px; text-overflow: ellipsis; }
 
-.commande { display: grid; gap: 16px; padding: 0 16px; width: 100%; max-width: 440px; margin-inline: auto; align-content: start; }
+.commande { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; padding: 0 16px; width: 100%; max-width: 440px; margin-inline: auto; align-content: start; }
 .rangee { display: flex; gap: 10px; }
-.rangee > button { flex: 1; min-height: 50px; padding: 0 8px; }
+.rangee > button { flex: 1; min-width: 0; min-height: 50px; padding: 0 8px; }
 .croix { display: grid; grid-template: repeat(3, 76px) / repeat(3, 76px); justify-content: center; background: var(--bloc); border-radius: 50%; width: 248px; height: 248px; place-content: center; margin: 4px auto; }
 .croix button { background: none; padding: 0; border-radius: 50%; }
 .croix svg { width: 34px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
@@ -40,7 +52,7 @@ button:disabled { opacity: .45; cursor: default; }
 .croix [data-touche="ok"] { grid-area: 2 / 2; background: var(--ambre); color: var(--sur-ambre); font-size: 1.25rem; font-weight: 600; }
 .croix [data-touche="droite"] { grid-area: 2 / 3; } .croix [data-touche="bas"] { grid-area: 3 / 2; }
 
-form { display: grid; gap: 10px; border-top: 1px solid var(--trait); padding-top: 16px; }
+form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; border-top: 1px solid var(--trait); padding-top: 16px; }
 .ligne { display: flex; gap: 10px; }
 #texte { flex: 1; min-width: 0; min-height: 48px; background: var(--bloc); border: 1px solid #858c94; border-radius: 12px; padding: 0 14px; }
 .clavier { color: var(--doux); font-size: .9rem; }
@@ -54,12 +66,24 @@ form { display: grid; gap: 10px; border-top: 1px solid var(--trait); padding-top
   .image { top: 24px; }
   #cadre { border-radius: 12px; max-height: calc(100dvh - 140px); margin-inline: auto; }
   #cadre:fullscreen { border-radius: 0; max-height: none; }
-  .barre { padding-inline: 0; } .note { padding-inline: 0; }
+  #cadre:has(#protege:not([hidden])) { aspect-ratio: 16 / 9; }
+  .lecture { gap: 12px; margin: 16px 0; } .lecture button { width: 56px; min-height: 56px; }
+  #p-titre { font-size: 1.5rem; }
+  .barre { padding-inline: 0; } .barre label { flex: none; } .barre select { width: auto; } .note { padding-inline: 0; }
   #chiffres { flex: 1 0 auto; }
   .commande { padding: 0; }
 }
 @media (max-width: 899px) { .clavier, .barre label span { display: none; } }
 @media (orientation: landscape) and (max-height: 500px) {
   main { grid-template-columns: minmax(0, 1fr) 270px; padding: 0; gap: 12px; }
-  .commande { padding: 12px 12px 12px 0; }
+  .commande { padding: 12px 12px 12px 0; gap: 10px; }
+  .rangee > button { min-height: 44px; }
+  .croix { grid-template: repeat(3, 60px) / repeat(3, 60px); width: 196px; height: 196px; margin: 0 auto; }
+}
+/* Pliant ouvert ou petite tablette, presque carré : l'image en haut, la croix et les touches côte à côte dessous. */
+@media (min-width: 600px) and (max-width: 899px) and (min-height: 501px) {
+  .commande { grid-template-columns: 224px minmax(0, 1fr); column-gap: 24px; max-width: 760px; align-items: center; }
+  .commande > * { grid-column: 2; }
+  .croix { grid-column: 1; grid-row: 1 / span 4; grid-template: repeat(3, 68px) / repeat(3, 68px); width: 224px; height: 224px; margin: 0; }
+  #saisie, #avis-texte, .clavier { grid-column: 1 / -1; }
 }

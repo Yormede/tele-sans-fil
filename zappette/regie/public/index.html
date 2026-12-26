@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#101418">
-<title>Régie de la télé</title>
+<title>Écran de la télé</title>
+<link rel="manifest" href="/manifeste.webmanifest">
+<link rel="apple-touch-icon" href="/icone-192.png">
 <link rel="icon" href="/icone.svg">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/page/page.js"></script>
@@ -16,9 +18,18 @@
     <div id="cadre" class="attente">
       <canvas id="ecran" width="1920" height="1080"></canvas>
       <p id="message" role="status">Connexion à la régie.</p>
-      <div id="noir" hidden>
-        <strong>L'image de la télé arrive en noir.</strong>
-        <p>Netflix, Prime Video et d'autres protègent leurs vidéos contre la copie d'écran. La vidéo joue normalement sur la télé, et les touches marchent toujours.</p>
+      <div id="protege" role="group" aria-labelledby="p-raison" hidden>
+        <p id="p-raison"></p>
+        <strong id="p-titre"></strong>
+        <p id="p-etat"></p>
+        <div class="lecture">
+          <button type="button" data-touche="volumeMoins" aria-label="Baisser le volume de la télé" title="Baisser le volume"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l4 4V6L7 10H4ZM15 12h6"/></svg></button>
+          <button type="button" data-touche="reculer" aria-label="Reculer" title="Reculer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 6-7 6 7 6V6Zm9 0-7 6 7 6V6Z"/></svg></button>
+          <button type="button" data-touche="lecture" aria-label="Lecture ou pause" title="Lecture ou pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 9 6-9 6V6Zm12 0v12m4-12v12"/></svg></button>
+          <button type="button" data-touche="avancer" aria-label="Avancer" title="Avancer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 6 7 6-7 6V6ZM4 6l7 6-7 6V6Z"/></svg></button>
+          <button type="button" data-touche="volumePlus" aria-label="Monter le volume de la télé" title="Monter le volume"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h3l4 4V6L7 10H4ZM15 12h6m-3-3v6"/></svg></button>
+        </div>
+        <a id="ouvrir" target="_blank" rel="noopener noreferrer"></a>
       </div>
     </div>
     <div class="barre">
@@ -26,7 +37,9 @@
       <button id="son" type="button" aria-pressed="false">Écouter ici</button>
       <label><span>Image </span><select id="qualite" aria-label="Netteté de l'image"></select></label>
       <button id="plein" type="button">Plein écran</button>
+      <button id="installer" type="button" hidden>Installer</button>
     </div>
+    <p class="note" id="avis-lien"></p>
     <p class="note" id="avis-son" role="status"></p>
     <p class="note" id="spectateurs"></p>
   </section>
@@ -49,7 +62,12 @@
       <button type="button" data-touche="muet" aria-label="Muet sur la télé">Muet</button>
       <button type="button" data-touche="volumePlus" aria-label="Monter le volume de la télé">Son +</button>
     </div>
-    <div class="rangee"><button type="button" data-touche="lecture">Lecture / pause</button></div>
+    <p class="note" id="avis-volume" role="status"></p>
+    <div class="rangee">
+      <button type="button" data-touche="reculer">Reculer</button>
+      <button type="button" data-touche="lecture" aria-label="Lecture ou pause">Lecture</button>
+      <button type="button" data-touche="avancer">Avancer</button>
+    </div>
 
     <form id="saisie">
       <label for="texte">Écrire sur la télé</label>

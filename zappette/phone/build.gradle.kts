@@ -17,8 +17,8 @@ android {
         minSdk = 26
         // 36 et pas 37 : à partir de 37, l'accès au réseau local demande une autorisation de plus.
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         buildConfigField("String", "TELE", texte("zappette.tele"))
         buildConfigField("String", "REGIE", texte("zappette.regie"))
     }

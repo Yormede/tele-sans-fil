@@ -1,4 +1,5 @@
 import type { Encodeur, Qualite } from "./actions.ts";
+import type { Salon } from "./applis.ts";
 
 /** Trame binaire serveur vers page : genre (1), réservé (3), numéro (4), horodatage en µs (8), données. */
 export const Genre = { configVideo: 1, imageCle: 2, image: 3, son: 5 } as const;
@@ -19,7 +20,10 @@ export function lireTrame(brut: ArrayBuffer): Trame {
 }
 
 export type Etat =
-  | { t: "etat"; etat: "demarrage" | "direct" | "veille" | "erreur"; detail?: string }
+  | { t: "etat"; etat: "demarrage" | "direct" | "veille" | "pc" | "erreur"; detail?: string }
+  /** Change quand la page servie change : une page restée ouverte sait qu'elle doit se recharger. */
+  | { t: "version"; version: string }
+  | { t: "salon"; salon: Salon | null }
   | { t: "reglages"; qualite: Qualite; encodeur: Encodeur; son: boolean; spectateurs: number }
   | { t: "texte"; perdus: string[] }
   | { t: "son"; disponible: boolean };

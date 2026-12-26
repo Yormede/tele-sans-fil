@@ -1,11 +1,12 @@
 /** Seules ces touches peuvent atteindre la télé (codes KeyEvent d'Android). */
 export const TOUCHES = {
   haut: 19, bas: 20, gauche: 21, droite: 22, ok: 23,
-  retour: 4, accueil: 3, lecture: 85,
+  retour: 4, accueil: 3, lecture: 85, reculer: 89, avancer: 90,
   volumePlus: 24, volumeMoins: 25, muet: 164, marche: 26,
   effacer: 67, entrer: 66,
 } as const;
 export type Touche = keyof typeof TOUCHES;
+export const TOUCHES_VOLUME: readonly Touche[] = ["volumePlus", "volumeMoins", "muet"];
 
 export interface Niveau { nom: string; taille: number; images: number; debit: number }
 /**
