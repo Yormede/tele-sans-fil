@@ -24,16 +24,19 @@ inline bool decode(Reader r, StreamConfig& c) {
 struct Report {
     uint32_t gen = 0, shown = 0, dropped = 0, missing = 0, recovered = 0, abandoned = 0, stalls = 0, underruns = 0;
     uint16_t rtt = 0, decodeP50 = 0, decodeP99 = 0, totalP50 = 0, totalP99 = 0, audioOut = 0, audioTotal = 0; int16_t avError = 0; uint8_t state = 0;
+    int16_t shiftUs = 0; uint32_t periodNs = 0;   // calage de l'envoi, voir phase.hpp
 };
 inline Bytes encode(const Report& r) {
     Bytes b{kReport}; for (uint32_t v : {r.gen, r.shown, r.dropped, r.missing, r.recovered, r.abandoned, r.stalls, r.underruns}) put(b, v);
     for (uint16_t v : {r.rtt, r.decodeP50, r.decodeP99, r.totalP50, r.totalP99, r.audioOut, r.audioTotal, uint16_t(r.avError)}) put(b, v);
-    b.push_back(r.state); return b;
+    b.push_back(r.state); put(b, uint16_t(r.shiftUs)); put(b, r.periodNs); return b;
 }
 inline bool decode(Reader x, Report& r) {
     for (uint32_t* v : {&r.gen, &r.shown, &r.dropped, &r.missing, &r.recovered, &r.abandoned, &r.stalls, &r.underruns}) *v = x.get<uint32_t>();
     for (uint16_t* v : {&r.rtt, &r.decodeP50, &r.decodeP99, &r.totalP50, &r.totalP99, &r.audioOut, &r.audioTotal}) *v = x.get<uint16_t>();
-    r.avError = int16_t(x.get<uint16_t>()); r.state = x.get<uint8_t>(); return x.ok;
+    r.avError = int16_t(x.get<uint16_t>()); r.state = x.get<uint8_t>(); if (!x.ok) return false;
+    if (x.n >= 6) { r.shiftUs = int16_t(x.get<uint16_t>()); r.periodNs = x.get<uint32_t>(); }   // absent des versions plus anciennes
+    return true;
 }
 
 constexpr size_t kVideoHead = 1 + 4 + 8 + 2 + 2 + 1, kVideoChunk = kMaxPlain - kVideoHead;

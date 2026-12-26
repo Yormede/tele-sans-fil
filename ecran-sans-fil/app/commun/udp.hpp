@@ -58,11 +58,12 @@ public:
     }
     bool ok() const { return s_ != INVALID_SOCKET; }
     void send(const Peer& p, const uint8_t* d, size_t n) const { sendto(s_, reinterpret_cast<const char*>(d), int(n), 0, reinterpret_cast<const sockaddr*>(&p.a), sizeof p.a); }
-    bool wait(int ms) const {
+    // wake : descripteur facultatif qui interrompt aussi l'attente (télé seulement).
+    bool wait(int ms, int wake = -1) const {
 #ifdef _WIN32
-        WSAPOLLFD f{s_, POLLIN, 0}; return WSAPoll(&f, 1, ms) > 0;
+        (void)wake; WSAPOLLFD f{s_, POLLIN, 0}; return WSAPoll(&f, 1, ms) > 0;
 #else
-        pollfd f{s_, POLLIN, 0}; return poll(&f, 1, ms) > 0;
+        pollfd f[2] = {{s_, POLLIN, 0}, {wake, POLLIN, 0}}; return poll(f, wake < 0 ? 1 : 2, ms) > 0 && (f[0].revents & POLLIN);
 #endif
     }
     int receive(uint8_t* b, size_t n, Peer& p) const { socklen_t l = sizeof p.a; return int(recvfrom(s_, reinterpret_cast<char*>(b), int(n), 0, reinterpret_cast<sockaddr*>(&p.a), &l)); }

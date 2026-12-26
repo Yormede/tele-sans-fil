@@ -31,6 +31,10 @@ def essai(nom,mode,secs=10,couper=False):
 volume=lambda: u.SendMessageW(u.GetDlgItem(h,111),0x400,None,None)
 try:
     print('volume de depart',volume(),'| info :',txt(h,116)); shot(h,'build/ihm1.png')
+    if '--tele' in sys.argv:   # vraie télé, association déjà reprise : muet, deuxième écran puis copie
+        u.SendMessageW(u.GetDlgItem(h,111),0x405,1,0); print('adresse',txt(h,100),'volume',volume())
+        essai('tele-deuxieme',105,15,True); click(h,114); time.sleep(2.5); print('apres arret'); print(ecrans()); print(muet()); click(h,113)
+        click(h,109); essai('tele-copie-rapide',106,12); click(h,114); time.sleep(2); print('apres arret'); print(ecrans()); sys.exit()
     if '--plante' in sys.argv:
         essai('plante',105,6,True); p.kill(); time.sleep(3); print('apres arret brutal'); print(ecrans()); print(muet()); sys.exit()
     if not u.IsWindowEnabled(u.GetDlgItem(h,114)):

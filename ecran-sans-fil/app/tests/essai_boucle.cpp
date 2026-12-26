@@ -30,5 +30,6 @@ int main(int c, char** v) try {
     tone = false; if (wh.joinable()) wh.join();
     const auto x = e.status(); e.stop(); Sleep(300); run = false; tv.join(); a.close(); if (d.f) fclose(d.f);
     printf("encodeur %s sur %s ; affichees %d, ordre %d, tampons tenus max %d, son plein %lld, silence %lld, ecart max %.1f ms, connecte a la fin %d, reprises forcees %d\n", x.encoder.c_str(), x.gpu.c_str(), d.shows, d.ordered, d.maxHeld, a.loud, a.quiet, worstErr / 10., x.connected, r.restarts_);
+    if (d.waits.size() > 600) { std::vector<int64_t> w(d.waits.begin() + 450, d.waits.end()); std::sort(w.begin(), w.end()); printf("attente avant la releve de l'ecran simule, apres calage : mediane %.1f ms, p99 %.1f ms\n", double(w[w.size() / 2]) / 1000, double(w[w.size() * 99 / 100]) / 1000); }
     return x.connected && d.ordered ? 0 : 1;
 } catch (const std::exception& e) { printf("ECHEC : %s\n", e.what()); return 1; }

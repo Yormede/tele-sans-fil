@@ -3,6 +3,7 @@
 #pragma once
 #include "horloge.hpp"
 #include "messages.hpp"
+#include "phase.hpp"
 #include "synchro.hpp"
 #include "udp.hpp"
 #include <memory>
@@ -18,6 +19,8 @@ public:
     virtual void show(uint32_t id, int64_t atUs) = 0;                    // horloge locale
     virtual void drop(uint32_t id) = 0;
     virtual bool rendered(uint32_t&, int64_t&) { return false; }         // heure réelle d'affichage, si connue
+    virtual int64_t expectedAt(int64_t) { return 0; }                    // heure prévue par le système pour une image remise à cet instant, 0 si inconnue
+    virtual int wakeFd() const { return -1; }                            // devient lisible dès qu'une image est décodée
     virtual bool failed() const = 0;
     virtual void close() = 0;
 };
@@ -54,7 +57,7 @@ public:
     // Un tour : reçoit ce qui est arrivé (attente maximale waitMs), puis fait avancer le reste.
     void step(int64_t (*clock)(), int waitMs) {
         auto reply = [this](const uint8_t* d, size_t n) { udp_.send(from_, d, n); };
-        if (udp_.wait(waitMs)) for (int i = 0; i < 64; ++i) {
+        if (udp_.wait(waitMs, dec_.wakeFd())) for (int i = 0; i < 64; ++i) {
             const int n = udp_.receive(buf_, sizeof buf_, from_); if (n <= 0 || !isLocal(from_)) break;
             const int64_t t = clock();
             if (lastArr_ && t - lastArr_ > 12000) { ++gaps_; gapMax_ = std::max(gapMax_, t - lastArr_); } lastArr_ = t; ++packets_;
@@ -98,11 +101,12 @@ private:
         player_ = std::make_unique<Player>(locked_ ? Player::Drive::External : Player::Drive::Speaker, 40);
         if (c.audio) audioOk_ = out_.open([this](int16_t* p, int n) { render(p, n); });
         if (c.video) videoOk_ = dec_.configure(c.codec, c.w, c.h, c.fps);
+        lastReport_ = 0;   // dire tout de suite au PC que tout est ouvert
     }
     void teardown() {
         if (audioOk_) out_.close();
         if (videoOk_) dec_.close();
-        audioOk_ = videoOk_ = live_ = false; as_ = Assembler(); wait_.clear(); info_.clear(); firstCap_ = INT64_MIN; gapSince_ = 0; decT_.clear(); total_.clear(); aTotal_.clear(); err_ = 0; shown_ = dropped_ = 0; sync_.reset(); avgErr_ = 0;
+        audioOk_ = videoOk_ = live_ = false; as_ = Assembler(); wait_.clear(); info_.clear(); firstCap_ = INT64_MIN; gapSince_ = 0; decT_.clear(); total_.clear(); aTotal_.clear(); err_ = 0; shown_ = dropped_ = 0; sync_.reset(); avgErr_ = 0; phase_ = PhaseLock(); shownCap_.clear();
     }
     void tick(int64_t t, int64_t (*clock)()) {
         if (t >= nextPing_) { nextPing_ = t + (pings_++ < 20 ? 30000 : 200000); Bytes b{kPing}; put(b, t); say(b); }
@@ -153,7 +157,7 @@ private:
             present(ready[k], i, clock());
         }
         if (realTime_ && t - lastReal_ > 1000000) realTime_ = false;   // certains décodeurs cessent d'annoncer l'affichage
-        int64_t at; while (dec_.rendered(id, at)) { realTime_ = true; lastReal_ = clock(); auto c = shownCap_.find(id); if (c != shownCap_.end()) { measured(c->second, at); shownCap_.erase(shownCap_.begin(), std::next(c)); } }
+        int64_t at; while (dec_.rendered(id, at)) { if (planned_) continue; realTime_ = true; lastReal_ = clock(); auto c = shownCap_.find(id); if (c != shownCap_.end()) { measured(c->second.cap, at); if (!locked_) phase_.add(c->second.handed, at); shownCap_.erase(shownCap_.begin(), std::next(c)); } }
     }
     void locked(int64_t t) {
         Synchronizer& s = *sync_; Player& p = *player_;
@@ -194,8 +198,9 @@ private:
     }
     void present(uint32_t id, const Info& i, int64_t at) {
         const int64_t cap = i.cap; info_.erase(id); dec_.show(id, at); ++shown_;
-        if (!realTime_) measured(cap, at); else { shownCap_[id] = cap; if (shownCap_.size() > 60) shownCap_.erase(shownCap_.begin()); }
-        if (!realTime_ && shownCap_.size() < 60) shownCap_[id] = cap;
+        const int64_t e = locked_ ? 0 : dec_.expectedAt(at); if (e) { planned_ = true; realTime_ = false; }   // le calendrier du système est plus régulier que les retours du décodeur, qui s'arrêtent parfois après quelques images
+        if (!realTime_) { measured(cap, e ? e : at); if (e > expected_) { expected_ = e; phase_.add(at, e); } } else { shownCap_[id] = {cap, at}; if (shownCap_.size() > 60) shownCap_.erase(shownCap_.begin()); }
+        if (!realTime_ && shownCap_.size() < 60) shownCap_[id] = {cap, at};
     }
     void measured(int64_t cap, int64_t at) {
         if (clock_.ready()) total_.add(clock_.toRemote(at) - cap);
@@ -206,12 +211,13 @@ private:
         if (sync_) r.stalls = uint32_t(sync_->counters().stalls + sync_->counters().decodeStalls);
         if (player_) r.underruns = uint32_t(player_->underruns());
         r.rtt = tenth(rtt_.at(0.5)); r.decodeP50 = tenth(decT_.at(0.5)); r.decodeP99 = tenth(decT_.at(0.99)); r.totalP50 = tenth(total_.at(0.5)); r.totalP99 = tenth(total_.at(0.99)); r.audioTotal = tenth(aTotal_.at(0.5)); r.avError = int16_t(std::max<int64_t>(-32000, std::min<int64_t>(32000, err_ / 100)));
-        r.state = uint8_t(locked_ && sync_ ? int(sync_->state()) : 2); rep_ = r; say(encode(r));
+        r.state = uint8_t(locked_ && sync_ ? int(sync_->state()) : 2); if (live_ && !locked_) { r.shiftUs = int16_t(phase_.shift()); r.periodNs = uint32_t(phase_.periodUs() * 1000); }
+        rep_ = r; say(encode(r));
     }
 
     VideoDecoder& dec_; AudioOut& out_; Udp udp_; Peer from_, peer_; uint8_t buf_[2048]; Bytes plain_; std::atomic<int> cmd_{0}, gain_{256};
-    std::mutex sm_; Status st_; StreamConfig cfg_; bool live_ = false, locked_ = false, audioOk_ = false, videoOk_ = false, realTime_ = false;
-    Assembler as_; std::deque<Frame> wait_; std::map<uint32_t, Info> info_; std::map<uint32_t, int64_t> shownCap_; std::unique_ptr<Synchronizer> sync_; std::unique_ptr<Player> player_ = std::make_unique<Player>(); ClockEstimator clock_;
+    std::mutex sm_; Status st_; StreamConfig cfg_; bool live_ = false, locked_ = false, audioOk_ = false, videoOk_ = false, realTime_ = false, planned_ = false;
+    Assembler as_; std::deque<Frame> wait_; std::map<uint32_t, Info> info_; struct Handed { int64_t cap = 0, handed = 0; }; std::map<uint32_t, Handed> shownCap_; PhaseLock phase_; int64_t expected_ = 0; std::unique_ptr<Synchronizer> sync_; std::unique_ptr<Player> player_ = std::make_unique<Player>(); ClockEstimator clock_;
 public:
     std::string tuning() {   // journal : réglage du son et de la réserve (fil du récepteur seulement)
         if (!live_ || !cfg_.audio) return "";

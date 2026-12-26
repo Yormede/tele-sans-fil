@@ -1,4 +1,5 @@
 // Écran et haut-parleur simulés : décodage 14 ms, sortie son 88 ms.
+// ECRAN=délai en µs simule en plus un affichage à 59,94 Hz qui relève les images avec ce délai et annonce leur heure.
 #pragma once
 #include "../pc/com.hpp"
 #include "../commun/recepteur.hpp"
@@ -7,10 +8,13 @@
 using namespace tvson;
 struct FakeDecoder : VideoDecoder {
     std::deque<std::pair<uint32_t, int64_t>> q; int shows = 0; uint32_t last = 0; bool ordered = true, keyed = false; std::map<uint32_t, int64_t> cap; std::vector<int64_t> at; FILE* f = nullptr; int held = 0, maxHeld = 0; int64_t busy = 0;
+    const int64_t lead = getenv("ECRAN") ? atoll(getenv("ECRAN")) : 0; std::deque<std::pair<uint32_t, int64_t>> shown; std::vector<int64_t> waits;
     bool configure(int c, int w, int h, int) override { printf("  decodeur : %s %dx%d\n", c ? "H.264" : "HEVC", w, h); q.clear(); keyed = false; held = 0; return true; }
     bool feed(uint32_t id, const Bytes& d, bool key) override { if (q.size() >= 6) return false; if (!keyed && !key) printf("  ERREUR : premiere image sans cle\n"); if (keyed && !key && id != last + 1) ordered = false; keyed = true; last = id; if (f) fwrite(d.data(), 1, d.size(), f); busy = std::max(busy, nowUs()) + 9000; q.push_back({id, busy + 5000}); return true; }
     bool output(uint32_t& id) override { if (q.empty() || q.front().second > nowUs()) return false; id = q.front().first; q.pop_front(); maxHeld = std::max(maxHeld, ++held); return true; }
-    void show(uint32_t, int64_t t) override { ++shows; --held; at.push_back(t); } void drop(uint32_t) override { --held; } bool failed() const override { return false; } void close() override { q.clear(); }
+    void show(uint32_t id, int64_t t) override { ++shows; --held; at.push_back(t); if (!lead) return; const double p = 16683.35, r = std::ceil(double(t + lead) / p) * p; if (!shown.empty() && shown.back().second >= int64_t(r)) shown.pop_back(); shown.push_back({id, int64_t(r)}); waits.push_back(int64_t(r) - t - lead); }
+    bool rendered(uint32_t& id, int64_t& t) override { if (shown.empty() || shown.front().second > nowUs()) return false; id = shown.front().first; t = shown.front().second; shown.pop_front(); return true; }
+    void drop(uint32_t) override { --held; } bool failed() const override { return false; } void close() override { q.clear(); }
 };
 struct FakeAudio : AudioOut {
     std::thread th; std::atomic<bool> run{false}; std::atomic<int64_t> frames{0}, stamp{0}; FILE* f = nullptr; int64_t quiet = 0, loud = 0;

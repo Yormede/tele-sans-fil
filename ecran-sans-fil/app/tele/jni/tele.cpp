@@ -1,11 +1,14 @@
 // Côté télé : décodeur matériel (AMediaCodec), sortie son (AAudio) et pont avec l'écran Java.
 #include "../../commun/recepteur.hpp"
 #include <aaudio/AAudio.h>
+#include <android/choreographer.h>
 #include <android/log.h>
+#include <android/looper.h>
 #include <android/native_window_jni.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <media/NdkMediaCodec.h>
+#include <sys/eventfd.h>
 #include <sys/resource.h>
 #include <algorithm>
 #include <thread>
@@ -14,10 +17,40 @@
 using namespace tvson;
 static int64_t clockUs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return int64_t(t.tv_sec) * 1000000 + t.tv_nsec / 1000; }
 
+// Suit le calendrier d'affichage du système : dernière limite pour remettre une image, et heure où elle paraîtra.
+// N'inclut pas le balayage ni le traitement d'image de la dalle.
+class DisplayClock {
+public:
+    ~DisplayClock() { stop(); }
+    void start() {
+        if (th_.joinable()) return;
+        run_ = true; th_ = std::thread([this] {
+            void* l = dlopen("libandroid.so", RTLD_NOW); auto s = [&](const char* n) { return l ? dlsym(l, n) : nullptr; };
+            post_ = reinterpret_cast<Post>(s("AChoreographer_postVsyncCallback")); index_ = reinterpret_cast<Index>(s("AChoreographerFrameCallbackData_getPreferredFrameTimelineIndex"));
+            present_ = reinterpret_cast<At>(s("AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos")); limit_ = reinterpret_cast<At>(s("AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos"));
+            if (!post_ || !index_ || !present_ || !limit_) { LOG("calendrier d'affichage absent"); return; }   // avant Android 13
+            ALooper_prepare(0); ch_ = AChoreographer_getInstance(); if (!ch_) return;
+            post_(ch_, tick, this); while (run_) ALooper_pollOnce(100, nullptr, nullptr, nullptr);
+        });
+    }
+    void stop() { run_ = false; if (th_.joinable()) th_.join(); seen_ = 0; }
+    int64_t expectedAt(int64_t us) {
+        std::lock_guard<std::mutex> l(m_); if (!seen_ || us - seen_ > 200000) return 0;
+        int64_t k = (us - deadline_) / kPeriod; while (deadline_ + k * kPeriod < us) ++k;
+        while (deadline_ + (k - 1) * kPeriod >= us) --k;
+        return shown_ + k * kPeriod;
+    }
+private:
+    using Data = AChoreographerFrameCallbackData; using Post = void (*)(AChoreographer*, void (*)(const Data*, void*), void*); using Index = size_t (*)(const Data*); using At = int64_t (*)(const Data*, size_t);
+    static constexpr int64_t kPeriod = 16667;   // prolonge de quelques périodes au plus, l'écart avec 59,94 Hz reste négligeable
+    static void tick(const Data* d, void* u) { auto* c = static_cast<DisplayClock*>(u); const size_t i = c->index_(d); { std::lock_guard<std::mutex> l(c->m_); c->shown_ = c->present_(d, i) / 1000; c->deadline_ = c->limit_(d, i) / 1000; if (!c->seen_) LOG("affichage : image à remettre %.2f ms avant de paraître", double(c->shown_ - c->deadline_) / 1000); c->seen_ = clockUs(); } if (c->run_) c->post_(c->ch_, tick, u); }
+    Post post_ = nullptr; Index index_ = nullptr; At present_ = nullptr, limit_ = nullptr; AChoreographer* ch_ = nullptr; std::mutex m_; int64_t shown_ = 0, deadline_ = 0, seen_ = 0; std::atomic<bool> run_{false}; std::thread th_;
+};
+
 class CodecDecoder : public VideoDecoder {
 public:
-    explicit CodecDecoder(ANativeWindow* w) : win_(w) {}
-    ~CodecDecoder() override { close(); }
+    explicit CodecDecoder(ANativeWindow* w) : win_(w), wake_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
+    ~CodecDecoder() override { close(); if (wake_ >= 0) ::close(wake_); }
     bool configure(int codec, int w, int h, int fps) override {
         close(); const char* mime = codec ? "video/avc" : "video/hevc";
         c_ = AMediaCodec_createDecoderByType(mime); if (!c_) { LOG("pas de décodeur %s", mime); return false; }
@@ -29,37 +62,41 @@ public:
         if (rate) rate(win_, float(fps), 0);
         using Set = media_status_t (*)(AMediaCodec*, void (*)(AMediaCodec*, void*, int64_t, int64_t), void*);
         static const Set set = reinterpret_cast<Set>(dlsym(dlopen("libmediandk.so", RTLD_NOW), "AMediaCodec_setOnFrameRenderedCallback"));   // Android 13 et plus
+        // Le décodeur prévient lui-même : une image prête réveille la boucle tout de suite.
+        AMediaCodecOnAsyncNotifyCallback cb{};
+        cb.onAsyncInputAvailable = [](AMediaCodec*, void* u, int32_t i) { auto* d = static_cast<CodecDecoder*>(u); { std::lock_guard<std::mutex> l(d->rm_); d->in_.push_back(size_t(i)); } d->wake(); };
+        cb.onAsyncOutputAvailable = [](AMediaCodec*, void* u, int32_t i, AMediaCodecBufferInfo* b) { auto* d = static_cast<CodecDecoder*>(u); { std::lock_guard<std::mutex> l(d->rm_); d->out_.push_back({uint32_t(b->presentationTimeUs / 1000), size_t(i)}); } d->wake(); };
+        cb.onAsyncFormatChanged = [](AMediaCodec*, void*, AMediaFormat*) {};
+        cb.onAsyncError = [](AMediaCodec*, void* u, media_status_t e, int32_t, const char* t) { LOG("décodeur en erreur %d : %s", int(e), t ? t : ""); static_cast<CodecDecoder*>(u)->bad_ = true; };
+        vsync_.start(); bad_ = false; AMediaCodec_setAsyncNotifyCallback(c_, cb, this);
         media_status_t r = AMediaCodec_configure(c_, f, win_, nullptr, 0); AMediaFormat_delete(f);
+        if (r == AMEDIA_OK && set) set(c_, [](AMediaCodec*, void* u, int64_t pts, int64_t ns) { auto* d = static_cast<CodecDecoder*>(u); std::lock_guard<std::mutex> l(d->rm_); if (d->rq_.size() < 200) d->rq_.push_back({uint32_t(pts / 1000), ns / 1000}); }, this);
         if (r == AMEDIA_OK) r = AMediaCodec_start(c_);
-        const media_status_t cb = r == AMEDIA_OK && set ? set(c_, [](AMediaCodec*, void* u, int64_t pts, int64_t ns) { auto* d = static_cast<CodecDecoder*>(u); std::lock_guard<std::mutex> l(d->rm_); if (d->rq_.size() < 200) d->rq_.push_back({uint32_t(pts / 1000), ns / 1000}); }, this) : AMEDIA_ERROR_UNSUPPORTED;
-        LOG("retour d'affichage : %d", int(cb));
         char* n = nullptr; if (AMediaCodec_getName(c_, &n) == AMEDIA_OK && n) { LOG("décodeur %s, %dx%d, état %d", n, w, h, int(r)); AMediaCodec_releaseName(c_, n); }
-        bad_ = r != AMEDIA_OK; return !bad_;
+        if (r != AMEDIA_OK) bad_ = true;
+        return !bad_;
     }
     bool feed(uint32_t id, const Bytes& d, bool key) override {
-        const ssize_t i = AMediaCodec_dequeueInputBuffer(c_, 0); if (i < 0) { if (i != AMEDIACODEC_INFO_TRY_AGAIN_LATER) bad_ = true; return false; }
-        size_t cap = 0; uint8_t* p = AMediaCodec_getInputBuffer(c_, size_t(i), &cap); if (!p || cap < d.size()) { bad_ = true; return false; }
-        std::memcpy(p, d.data(), d.size()); if (AMediaCodec_queueInputBuffer(c_, size_t(i), 0, d.size(), uint64_t(id) * 1000, key ? 1 : 0) != AMEDIA_OK) bad_ = true;
+        size_t i; { std::lock_guard<std::mutex> l(rm_); if (in_.empty()) return false; i = in_.front(); in_.pop_front(); }
+        size_t cap = 0; uint8_t* p = AMediaCodec_getInputBuffer(c_, i, &cap); if (!p || cap < d.size()) { bad_ = true; return false; }
+        std::memcpy(p, d.data(), d.size()); if (AMediaCodec_queueInputBuffer(c_, i, 0, d.size(), uint64_t(id) * 1000, key ? 1 : 0) != AMEDIA_OK) bad_ = true;
         return true;
     }
     bool output(uint32_t& id) override {
-        AMediaCodecBufferInfo b; ssize_t i;
-        while ((i = AMediaCodec_dequeueOutputBuffer(c_, &b, 0)) == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED || i == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {}
-        if (i < 0) { if (i != AMEDIACODEC_INFO_TRY_AGAIN_LATER) bad_ = true; return false; }
-        id = uint32_t(b.presentationTimeUs / 1000); held_[id] = size_t(i); return true;
+        uint64_t n; (void)!read(wake_, &n, sizeof n);   // remise à zéro du réveil avant de regarder la file
+        std::lock_guard<std::mutex> l(rm_); if (out_.empty()) return false;
+        id = out_.front().first; held_[id] = out_.front().second; out_.pop_front(); return true;
     }
-    void show(uint32_t id, int64_t at) override { auto h = held_.find(id); if (h == held_.end()) return; const int64_t now = clockUs(); out_[id] = {now, at > now + 500 ? at : 0}; if (out_.size() > 200) out_.erase(out_.begin()); if (at > now + 500) AMediaCodec_releaseOutputBufferAtTime(c_, h->second, at * 1000); else AMediaCodec_releaseOutputBufferAtTime(c_, h->second, now * 1000); held_.erase(h); }
+    void show(uint32_t id, int64_t at) override { auto h = held_.find(id); if (h == held_.end()) return; if (at > clockUs() + 500) AMediaCodec_releaseOutputBufferAtTime(c_, h->second, at * 1000); else AMediaCodec_releaseOutputBuffer(c_, h->second, true); held_.erase(h); }
     void drop(uint32_t id) override { auto h = held_.find(id); if (h == held_.end()) return; AMediaCodec_releaseOutputBuffer(c_, h->second, false); held_.erase(h); }
-    bool rendered(uint32_t& id, int64_t& at) override { std::lock_guard<std::mutex> l(rm_); if (rq_.empty()) return false; id = rq_.front().first; at = rq_.front().second; rq_.pop_front();
-        auto o = out_.find(id); if (o != out_.end()) { (o->second.second ? late_ : comp_).push_back(int32_t(at - (o->second.second ? o->second.second : o->second.first))); out_.erase(o); }
-        if (++seen_ % 600 == 0) { stat("remise vers affichage", comp_); stat("heure prevue vers affichage", late_); }
-        return true; }
+    bool rendered(uint32_t& id, int64_t& at) override { std::lock_guard<std::mutex> l(rm_); if (rq_.empty()) return false; id = rq_.front().first; at = rq_.front().second; rq_.pop_front(); return true; }
+    int64_t expectedAt(int64_t t) override { return vsync_.expectedAt(t); }
+    int wakeFd() const override { return wake_; }
     bool failed() const override { return bad_; }
-    void close() override { if (c_) { AMediaCodec_stop(c_); AMediaCodec_delete(c_); c_ = nullptr; } held_.clear(); out_.clear(); comp_.clear(); late_.clear(); seen_ = 0; std::lock_guard<std::mutex> l(rm_); rq_.clear(); bad_ = false; }
+    void close() override { if (c_) { AMediaCodec_stop(c_); AMediaCodec_delete(c_); c_ = nullptr; } held_.clear(); std::lock_guard<std::mutex> l(rm_); rq_.clear(); in_.clear(); out_.clear(); bad_ = false; }
 private:
-    static void stat(const char* n, std::vector<int32_t>& v) { if (v.size() > 50) { std::sort(v.begin(), v.end()); LOG("%s : mediane %.1f, p95 %.1f, p99 %.1f ms, %d images", n, v[v.size() / 2] / 1000., v[v.size() * 95 / 100] / 1000., v[v.size() * 99 / 100] / 1000., int(v.size())); } v.clear(); }
-    std::map<uint32_t, std::pair<int64_t, int64_t>> out_; std::vector<int32_t> comp_, late_; int seen_ = 0;
-    ANativeWindow* win_; AMediaCodec* c_ = nullptr; std::map<uint32_t, size_t> held_; std::mutex rm_; std::deque<std::pair<uint32_t, int64_t>> rq_; std::atomic<bool> bad_{false};
+    void wake() { const uint64_t one = 1; (void)!write(wake_, &one, sizeof one); }
+    DisplayClock vsync_; ANativeWindow* win_; const int wake_; std::deque<size_t> in_; std::deque<std::pair<uint32_t, size_t>> out_; AMediaCodec* c_ = nullptr; std::map<uint32_t, size_t> held_; std::mutex rm_; std::deque<std::pair<uint32_t, int64_t>> rq_; std::atomic<bool> bad_{false};
 };
 
 struct SoundOption { int usage = AAUDIO_USAGE_MEDIA, content = AAUDIO_CONTENT_TYPE_MOVIE, bursts = 1, perf = 0, exclusive = 0; }; static SoundOption opt;   // essais

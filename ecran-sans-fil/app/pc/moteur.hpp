@@ -7,7 +7,7 @@
 #include "../commun/udp.hpp"
 #include <memory>
 
-struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 0, offsetMs = 0; double simLoss = 0; bool nvidia = true, pattern = false, ramp = true; int fillKbps = 60000, fillSize = 1300; };
+struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 0, offsetMs = 0; double simLoss = 0; bool nvidia = true, pattern = false, ramp = true, phase = true; int fillKbps = 60000, fillSize = 1300; };
 struct EngineStatus { bool running = false, connected = false; std::string text, error, encoder, gpu; int kbps = 0; double encodeMs = 0, mbps = 0; tvson::Report tv; uint64_t sent = 0, resent = 0, frames = 0; std::string pairError; int pairing = 0; };
 
 class Engine {
@@ -81,7 +81,7 @@ private:
                 if (t - retry > 250000) { retry = t; link_.retry(tx()); if (link_.sec.up() && !heard_) link_.repeatAuth(tx()); }
                 if (streaming_ && link_.sec.up() && t - link_.sec.lastRxUs() > 2500000 && t - reconnect > 2500000) { reconnect = t; heard_ = false; link_.connect(psk_, tx()); }
                 up = link_.sec.up() && heard_; }
-            if (up && !up_) { upAt_ = t; if (set_.ramp) { kbps_ = std::max(6000, set_.kbps * 2 / 5); lastRise_ = t; } keyWanted_ = true; tvGen_ = 0; cfgAt = 0; lastNack_ = lastSent_ = 0; }
+            if (up && !up_) { upAt_ = t + kWait; ready_ = false; if (set_.ramp) { kbps_ = std::max(6000, set_.kbps * 2 / 5); lastRise_ = t; } keyWanted_ = true; tvGen_ = 0; cfgAt = 0; lastNack_ = lastSent_ = 0; }
             if (up != up_) { up_ = up; std::lock_guard<std::mutex> l(sm_); st_.connected = up; st_.text = up ? "Connecté" : "Connexion perdue, nouvel essai…"; }
             if (up) { std::lock_guard<std::mutex> l(cm_); if (cfg_.gen && tvGen_ != cfg_.gen && t - cfgAt > 100000) { cfgAt = t; say(tvson::encode(cfg_)); } }
         }
@@ -91,11 +91,11 @@ private:
     void fill() {
         const int64_t t = nowUs(); if (t - fillAt_ < 2000) return;
         uint64_t sent; { std::lock_guard<std::mutex> l(lm_); sent = link_.sec.stats().bytes; } if (sent < fillSent_) { fillSent_ = sent; fillDue_ = 0; }
-        const int plancher = set_.ramp ? int(std::min<int64_t>(set_.fillKbps, 15000 + (t - upAt_) * 30 / 1000)) : set_.fillKbps;   // montée en 1,5 s
+        const int plancher = set_.ramp ? int(std::min<int64_t>(set_.fillKbps, t - upAt_ < 0 ? 2000 : 15000 + (t - upAt_) * 30 / 1000)) : set_.fillKbps;   // montée en 1,5 s
         fillDue_ += double(std::min<int64_t>(t - fillAt_, 20000)) * plancher / 8000 - double(sent - fillSent_); fillAt_ = t; fillSent_ = sent;
         const double burst = set_.fillKbps * 20 / 8.0;
         fillDue_ = std::max(-burst * 2, std::min(fillDue_, burst));
-        tvson::Bytes b(size_t(set_.fillSize), 0); b[0] = tvson::kPad; for (int i = 0; i < 12 && fillDue_ > 0; ++i) { say(b); fillDue_ -= double(b.size()); fillSent_ += b.size() + tvson::kOverhead; }
+        tvson::Bytes b(size_t(set_.fillSize), 0); b[0] = tvson::kPad; for (int i = 0; i < 40 && fillDue_ > 0; ++i) { say(b); fillDue_ -= double(b.size()); fillSent_ += b.size() + tvson::kOverhead; }
     }
     void message(const tvson::Bytes& p) {
         if (p.empty()) return;
@@ -105,7 +105,7 @@ private:
             const int64_t t = nowUs(); credit_ = std::min(60000.0, credit_ + double(t - creditAt_) * 6.25); creditAt_ = t;
             while (r.n >= 4 && credit_ > 0) { link_.sec.resend(r.get<uint32_t>(), tx()); credit_ -= 1400; } }
         else if (p[0] == tvson::kKeyRequest) keyWanted_ = true;
-        else if (p[0] == tvson::kReport) { tvson::Report x; if (tvson::decode(r, x)) { tvGen_ = x.gen; adapt(x); } }
+        else if (p[0] == tvson::kReport) { tvson::Report x; if (tvson::decode(r, x)) { tvGen_ = x.gen; if (x.gen && !ready_) { ready_ = true; upAt_ = nowUs(); } if (fast()) shift_ += x.shiftUs; if (fast() && x.periodNs > 15000000 && x.periodNs < 18000000) tvPeriodNs_ = x.periodNs; adapt(x); } }
         else if (p[0] == tvson::kByeTv) { std::lock_guard<std::mutex> l(sm_); st_.error = "Arrêté depuis la télé"; byTv = true; }
     }
     void adapt(const tvson::Report& x) {
@@ -118,10 +118,11 @@ private:
     }
     void fail(const std::string& e) { std::lock_guard<std::mutex> l(sm_); st_.error = e; }
 
+    bool fast() const { return set_.phase && !set_.locked; }   // envoi calé sur l'affichage de la télé
     void videoLoop() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); timeBeginPeriod(1);
         { VirtualDisplay vd; try {
-            if (set_.kind == Settings::Extend) vd.open(set_.w, set_.h, 60);
+            if (set_.kind == Settings::Extend) for (int hz : {fast() ? 240 : 60, fast() ? 120 : 60, 60}) try { vd.open(set_.w, set_.h, hz); break; } catch (const std::exception&) { if (hz == 60) throw; }   // plus l'écran virtuel est rapide, plus l'image prise est récente
             while (streaming_) { try { vd.ensure(); session(vd.device()); } catch (const std::exception& e) { fail(e.what()); } for (int i = 0; i < 30 && streaming_; ++i) Sleep(10); }   // verrouillage, changement de mode, UAC : on reprend
         } catch (const std::exception& e) { fail(e.what()); } }
         timeEndPeriod(1); CoUninitialize();
@@ -138,20 +139,24 @@ private:
         });
         { std::lock_guard<std::mutex> l(cm_); cfg_ = base(); cfg_.codec = enc.hevc ? 0 : 1; cfg_.w = uint16_t(enc.w); cfg_.h = uint16_t(enc.h); cfg_.gen = ++gen_; }
         { std::lock_guard<std::mutex> l(sm_); st_.encoder = enc.name + (enc.hevc ? " (HEVC)" : " (H.264)"); st_.gpu = cap.gpu; st_.error.clear(); }
-        keyWanted_ = true; const int64_t period = 1000000 / set_.fps; int64_t due = nowUs(), stamp = 0, markAt = 0; int refine = 0, rate = kbps_; bool pending = false, any = false;
+        keyWanted_ = true; int64_t period = 1000000 / set_.fps, due = nowUs(), stamp = 0, markAt = 0; double exact = double(due), step = 1e6 / set_.fps; shift_ = 0; tvPeriodNs_ = 0;
+        // Les départs restent sur la grille de la télé, même après un écran immobile.
+        auto later = [&] { if (!fast()) { due = std::max(due + period, nowUs() - period / 2); return; } exact += double(shift_.exchange(0)); if (set_.fps == 60 && tvPeriodNs_) step = double(tvPeriodNs_) / 1000; period = int64_t(step); exact += step; const double t = double(nowUs()); while (exact < t - step / 2) exact += step; due = int64_t(exact); };
+        int refine = 0, rate = kbps_; bool pending = false, any = false;
         while (streaming_) {
             int64_t t = nowUs(), c = 0; const UINT ms = UINT(std::max<int64_t>(0, std::min<int64_t>(period, pending ? due - t : period)) / 1000);
-            auto g = Capture::Got::Same; if (set_.pattern) { if (!up_ || (set_.ramp && nowUs() - upAt_ < 1000000)) { Sleep(5); due = nowUs(); continue; } while (nowUs() < due) Sleep(1); cap.paint(drawn++); c = nowUs(); g = Capture::Got::New; } else g = cap.next(ms, c); if (g == Capture::Got::Lost || enc.failed()) break;
+            if (fast() && !set_.pattern && !pending && any && due - t > 3500) { Sleep(DWORD((due - t - 2500) / 1000)); continue; }   // Windows garde la dernière image pour nous : inutile de copier les intermédiaires
+            auto g = Capture::Got::Same; if (set_.pattern) { if (!up_ || (set_.ramp && nowUs() - upAt_ < 400000)) { Sleep(5); due = nowUs(); exact = double(due); continue; } while (nowUs() < due) Sleep(1); cap.paint(drawn++); c = nowUs(); g = Capture::Got::New; } else g = cap.next(ms, c); if (g == Capture::Got::Lost || enc.failed()) break;
             if (g == Capture::Got::New) { pending = any = true; stamp = c; refine = 12; }
-            t = nowUs(); if (!any || !up_ || (set_.ramp && t - upAt_ < 1000000)) continue;   // la liaison s'échauffe avant la première image
+            t = nowUs(); if (!any || !up_ || (set_.ramp && t - upAt_ < 400000)) continue;   // la liaison s'échauffe avant la première image
             if (rate != kbps_) { rate = kbps_; enc.bitrate(rate); }
             const bool key = keyWanted_ && t - lastKey_ > 250000;
-            if (t < due) { if (pending && due - t < 1500) while (nowUs() < due) YieldProcessor(); else continue; }
+            if (t < due) { if (pending && due - t < 1500) { while (nowUs() < due) YieldProcessor(); int64_t c2 = 0; if (fast() && !set_.pattern && cap.next(0, c2) == Capture::Got::New) stamp = c2; } else continue; }
             if (pending || key || refine > 0) {   // une image immobile est renvoyée quelques fois pour s'affiner
                 if (key) { keyWanted_ = false; lastKey_ = t; }
                 if (!pending) { --refine; stamp = t; }
                 if (enc.encode(stamp, key, int(period / 1000))) pending = false; else if (key) keyWanted_ = true;
-                due = std::max(due + period, nowUs() - period / 2);
+                later();
             } else if (t - markAt > 15000 && lastOut != UINT32_MAX && enc.idle()) { markAt = t; say(tvson::videoMark(lastOut, t - 1000)); }
             if (t - statAt > 1000000) { std::lock_guard<std::mutex> l(om); std::lock_guard<std::mutex> k(sm_); st_.encodeMs = n ? double(encSum) / double(n) / 1000 : 0; st_.mbps = double(bytes) * 8 / double(t - statAt); st_.frames += uint64_t(n); encSum = bytes = n = 0; statAt = t; }
         }
@@ -162,5 +167,5 @@ public:
     std::atomic<bool> byTv{false};
 private:
     Settings set_; tvson::Udp udp_; tvson::Peer tv_; tvson::PcLink link_; tvson::Key psk_{}; std::mutex lm_, sm_, cm_; EngineStatus st_; tvson::StreamConfig cfg_; SoundCapture sound_; std::thread net_, video_;
-    std::atomic<bool> run_{false}, streaming_{false}, up_{false}, keyWanted_{false}, heard_{false}; std::atomic<int> kbps_{0}; std::atomic<uint32_t> tvGen_{0}, frameId_{0}; uint32_t gen_ = 0; uint64_t lastSent_ = 0, lastNack_ = 0, fillSent_ = 0; int64_t fillAt_ = 0, creditAt_ = 0; std::atomic<int64_t> upAt_{0}; double fillDue_ = 0, credit_ = 0; int bad_ = 0; int64_t lastDrop_ = 0, lastRise_ = 0, lastKey_ = 0;
+    std::atomic<bool> run_{false}, streaming_{false}, up_{false}, keyWanted_{false}, heard_{false}; std::atomic<int> kbps_{0}, shift_{0}; std::atomic<uint32_t> tvPeriodNs_{0}; std::atomic<uint32_t> tvGen_{0}, frameId_{0}; uint32_t gen_ = 0; uint64_t lastSent_ = 0, lastNack_ = 0, fillSent_ = 0; int64_t fillAt_ = 0, creditAt_ = 0; std::atomic<int64_t> upAt_{0}; std::atomic<bool> ready_{false}; static constexpr int64_t kWait = 3000000; double fillDue_ = 0, credit_ = 0; int bad_ = 0; int64_t lastDrop_ = 0, lastRise_ = 0, lastKey_ = 0;
 };
