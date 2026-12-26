@@ -15,7 +15,7 @@ int main(int c, char** v) try {
     if (getenv("RESERVE")) s.reserveMs = atoi(getenv("RESERVE")); s.pattern = getenv("MIRE") != nullptr;
     const uint16_t port = uint16_t(48000 + GetCurrentProcessId() % 1000);
     std::atomic<bool> tone{getenv("SON") != nullptr}; std::thread wh; if (tone) wh = std::thread([&] { whisper(tone); });
-    FakeDecoder d; FakeAudio a; Receiver r(d, a); r.link.name = "Télé simulée"; if (!r.open(port)) return 3; const char* out = getenv("FLUX"); if (out) fopen_s(&d.f, out, "wb");
+    FakeDecoder d; FakeAudio a; Receiver r(d, a); r.link.name = "Télé simulée"; if (!r.open(port, true)) return 3; const char* out = getenv("FLUX"); if (out) fopen_s(&d.f, out, "wb");
     std::atomic<bool> run{true}; std::thread tv([&] { while (run) r.step(nowUs, 1); });
     Engine e; e.pairStart("127.0.0.1", "PC", port); bool done = false;
     for (int i = 0; i < 100 && !done; ++i) { Sleep(50); if (e.pairing() == PcLink::Pairing::Code && r.status().pairing == 2) { const bool same = e.expectedCodeForTests() == r.status().code; printf("codes identiques : %d\n", same); e.pairCode(r.status().code); r.userAccept(); } done = e.pairing() == PcLink::Pairing::Done; }

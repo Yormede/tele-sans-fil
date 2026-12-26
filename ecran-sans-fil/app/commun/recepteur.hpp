@@ -44,7 +44,7 @@ public:
 
     Receiver(VideoDecoder& v, AudioOut& a) : dec_(v), out_(a) {}
     ~Receiver() { teardown(); }
-    bool open(uint16_t port = kPort) { return udp_.open(port); }
+    bool open(uint16_t port = kPort, bool loopback = false) { return udp_.open(port, false, loopback); }
     void userAccept() { cmd_ = 1; }
     void userRefuse() { cmd_ = 2; }
     void userStop() { cmd_ = 3; }
@@ -57,6 +57,7 @@ public:
         if (udp_.wait(waitMs)) for (int i = 0; i < 64; ++i) {
             const int n = udp_.receive(buf_, sizeof buf_, from_); if (n <= 0 || !isLocal(from_)) break;
             const int64_t t = clock();
+            if (lastArr_ && t - lastArr_ > 12000) { ++gaps_; gapMax_ = std::max(gapMax_, t - lastArr_); } lastArr_ = t; ++packets_;
             if (link.receive(buf_, size_t(n), t, plain_, reply)) { peer_ = from_; message(plain_, t); }
             if (link.justConnected()) { peer_ = from_; teardown(); clock_ = ClockEstimator(); nextPing_ = 0; pings_ = 0; }
             if (!udp_.wait(0)) break;
@@ -149,7 +150,8 @@ private:
             Info i = info_[ready[k]]; if (k + 1 < ready.size()) { dec_.drop(ready[k]); ++dropped_; info_.erase(ready[k]); continue; }
             present(ready[k], i, clock());
         }
-        int64_t at; while (dec_.rendered(id, at)) { realTime_ = true; auto c = shownCap_.find(id); if (c != shownCap_.end()) { measured(c->second, at); shownCap_.erase(shownCap_.begin(), std::next(c)); } }
+        if (realTime_ && t - lastReal_ > 1000000) realTime_ = false;   // certains décodeurs cessent d'annoncer l'affichage
+        int64_t at; while (dec_.rendered(id, at)) { realTime_ = true; lastReal_ = clock(); auto c = shownCap_.find(id); if (c != shownCap_.end()) { measured(c->second, at); shownCap_.erase(shownCap_.begin(), std::next(c)); } }
     }
     void locked(int64_t t) {
         Synchronizer& s = *sync_; Player& p = *player_;
@@ -208,10 +210,15 @@ private:
     std::mutex sm_; Status st_; StreamConfig cfg_; bool live_ = false, locked_ = false, audioOk_ = false, videoOk_ = false, realTime_ = false;
     Assembler as_; std::deque<Frame> wait_; std::map<uint32_t, Info> info_; std::map<uint32_t, int64_t> shownCap_; std::unique_ptr<Synchronizer> sync_; std::unique_ptr<Player> player_ = std::make_unique<Player>(); ClockEstimator clock_;
 public:
+    std::string tuning() {   // journal : réglage du son et de la réserve (fil du récepteur seulement)
+        if (!live_ || !cfg_.audio) return "";
+        char t[330]; std::snprintf(t, sizeof t, "reseau : %d paquets, %d silences de plus de 12 ms, le plus long %.0f ms, perdus %llu, recuperes %llu ; chemin du son : median %.1f, p95 %.1f ms ; reserve %.1f ms (creux %.1f, marge %.1f) ; arrets %d", packets_, gaps_, gapMax_ / 1000., (unsigned long long)link.sec.stats().missing, (unsigned long long)link.sec.stats().recovered, outLag_.at(0.5) / 1000., outLag_.at(0.95) / 1000., sync_ ? sync_->reserveUs(heardAt_) / 1000. : 0., reach_ / 1000., margin_ / 1000., sync_ ? sync_->counters().stalls : 0); packets_ = gaps_ = 0; gapMax_ = 0; return t;
+    }
+    int64_t lastArr_ = 0, gapMax_ = 0; int gaps_ = 0, packets_ = 0;
     int restarts_ = 0;   // reprises forcées, pour les essais
 private:
     bool auto_ = false; int64_t margin_ = 8000, dipMin_ = 0, dipSum_ = 0, dipN_ = 0, tuneAt_ = 0, lastStall_ = 0, reach_ = 40000; int stallsSeen_ = 0;
     Window rtt_, decT_, total_, aTotal_, outLag_; Report rep_; uint32_t shown_ = 0, dropped_ = 0, gapAt_ = 0; int pings_ = 0;
-    int64_t firstCap_ = INT64_MIN, gapSince_ = 0, lastStamp_ = 0, lastKey_ = 0, lastFix_ = 0, lastReport_ = 0, lastStatus_ = 0, nextPing_ = 0, err_ = 0, avgErr_ = 0, heardCap_ = 0, heardAt_ = 0;
+    int64_t lastReal_ = 0, firstCap_ = INT64_MIN, gapSince_ = 0, lastStamp_ = 0, lastKey_ = 0, lastFix_ = 0, lastReport_ = 0, lastStatus_ = 0, nextPing_ = 0, err_ = 0, avgErr_ = 0, heardCap_ = 0, heardAt_ = 0;
 };
 }  // namespace tvson

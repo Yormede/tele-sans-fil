@@ -28,7 +28,10 @@ static int slider(int i) { return int(SendMessageW(c[i], TBM_GETPOS, 0, 0)); }
 
 // Clés d'association chiffrées par Windows pour cet utilisateur (DPAPI).
 static void loadKeys() {
-    std::ifstream f(folder() + L"\\associations", std::ios::binary); std::string s((std::istreambuf_iterator<char>(f)), {}); if (s.empty()) return;
+    // Association préparée à côté du programme : reprise au premier lancement, puis effacée.
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); std::wstring first(exe); first = first.substr(0, first.find_last_of(L'\\')) + L"\\association-initiale"; const std::wstring mine = folder() + L"\\associations";
+    if (CopyFileW(first.c_str(), mine.c_str(), TRUE) || GetLastError() == ERROR_FILE_EXISTS) DeleteFileW(first.c_str());
+    std::ifstream f(mine, std::ios::binary); std::string s((std::istreambuf_iterator<char>(f)), {}); if (s.empty()) return;
     DATA_BLOB in{DWORD(s.size()), reinterpret_cast<BYTE*>(s.data())}, out{}; if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return;
     for (DWORD o = 0; o + 48 <= out.cbData; o += 48) { std::string ip(reinterpret_cast<char*>(out.pbData + o), strnlen(reinterpret_cast<char*>(out.pbData + o), 16)); memcpy(keys[ip].data(), out.pbData + o + 16, 32); }
     SecureZeroMemory(out.pbData, out.cbData); LocalFree(out.pbData);
@@ -40,7 +43,7 @@ static void saveKeys() {
 }
 static void saveSettings() { std::ofstream f(folder() + L"\\reglages.txt"); f << text(kIp) << '\n' << (checked(kExtend) ? 0 : checked(kMirror) ? 1 : 2) << ' ' << checked(kLocked) << ' ' << SendMessageW(c[kQuality], CB_GETCURSEL, 0, 0) << ' ' << slider(kVolume) << ' ' << slider(kOffset) << ' ' << checked(kMute); }
 static void loadSettings() {
-    std::ifstream f(folder() + L"\\reglages.txt"); std::string ip; int k = 0, l = 1, qi = 0, v = 100, o = 0, m = 0; std::getline(f, ip); f >> k >> l >> qi >> v >> o >> m;
+    std::ifstream f(folder() + L"\\reglages.txt"); std::string ip; int k = 0, l = 1, qi = 0, v = 20, o = 0, m = 0; std::getline(f, ip); if (ip.empty() && !keys.empty()) ip = keys.begin()->first; f >> k >> l >> qi >> v >> o >> m;
     SetWindowTextW(c[kIp], wide(ip).c_str()); CheckRadioButton(win, kExtend, kSpeak, kExtend + std::clamp(k, 0, 2)); CheckRadioButton(win, kLocked, kFast, l ? kLocked : kFast); SendMessageW(c[kQuality], CB_SETCURSEL, WPARAM(std::clamp(qi, 0, 3)), 0); SendMessageW(c[kVolume], TBM_SETPOS, TRUE, std::clamp(v, 0, 100)); SendMessageW(c[kOffset], TBM_SETPOS, TRUE, std::clamp(o, -100, 100)); SendMessageW(c[kMute], BM_SETCHECK, WPARAM(m ? BST_CHECKED : BST_UNCHECKED), 0);
 }
 static void layout() {

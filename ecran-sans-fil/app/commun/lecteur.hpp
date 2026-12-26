@@ -124,6 +124,7 @@ private:
             on = running_;
             if (on) {
                 filtered_ += (reserve - filtered_) * n / (2.0 * kRate);
+                if (filtered_ - target_ > 0.045 * kRate && reserve - target_ > 0.045 * kRate) { pos_ = double(end) - target_; filtered_ = target_; gain_ = 0; }   // trop en retard : recaler d'un coup
                 double d = (filtered_ - target_) / kRate * 0.1;
                 d = d > 0.005 ? 0.005 : d < -0.005 ? -0.005 : d;
                 v = (d < 0.0002 && d > -0.0002) ? 1.0 : 1 + d;

@@ -3,7 +3,7 @@
 La télé devient un deuxième écran, une copie de l'écran ou un haut-parleur du PC, sur le réseau local.
 
 - `commun` : protocole, chiffrement, synchronisation et récepteur, sans code propre à Windows ou Android.
-- `pc` : capture, encodage matériel par Media Foundation ou NVENC (le plus rapide des deux est choisi), son par WASAPI, interface.
+- `pc` : capture, encodage matériel par AMF, NVENC ou Media Foundation (le plus rapide est choisi), son par WASAPI, interface.
 - `tele` : décodage par MediaCodec, son par AAudio, écran d'accueil.
 - `tests` : essais avec pertes de paquets, coupures et télé simulée.
 
@@ -27,6 +27,8 @@ OPENSSL=chemin/openssl CLE=chemin/tele.keystore sh construire-tele.sh
 
 ## Limites connues
 
-- Pas encore essayé sur une vraie télé.
-- Encodage essayé avec une puce AMD (Media Foundation) et une carte NVIDIA (NVENC, y compris quand l'écran est branché sur une autre carte). Intel pas encore essayé.
+- Essayé sur une seule télé Google TV (Android 14). Le retard du son y est d'environ 115 ms, ce qui fixe le minimum du mode verrouillé.
+- Le débit est complété jusqu'à 60 Mbit/s pendant la diffusion : à faible débit, le Wi-Fi de cette télé se figeait près de 100 ms par seconde. Réglage `fillKbps` dans `pc/moteur.hpp`, 0 pour le couper.
+- Une heure en continu sur la télé : pas encore essayé.
+- Encodage essayé avec une puce AMD (AMF ou Media Foundation) et une carte NVIDIA (NVENC, y compris quand l'écran est branché sur une autre carte). Intel pas encore essayé.
 - Écrans pivotés non gérés.

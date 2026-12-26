@@ -39,7 +39,7 @@ inline Key mac(const Key& k, const char* label, std::initializer_list<Bytes> par
 inline bool same(const uint8_t* a, const uint8_t* b, size_t n) { uint8_t d = 0; while (n--) d |= uint8_t(*a++ ^ *b++); return d == 0; }
 inline Id idOf(const Key& psk) { Key m = mac(psk, "id"); Id i; std::copy_n(m.begin(), 8, i.begin()); return i; }
 
-struct LinkStats { uint64_t received = 0, missing = 0, recovered = 0, abandoned = 0, sent = 0, resent = 0, rejected = 0; };
+struct LinkStats { uint64_t received = 0, missing = 0, recovered = 0, abandoned = 0, sent = 0, resent = 0, rejected = 0, bytes = 0; };
 
 // Session chiffrée établie. Un objet par connexion.
 class Secure {
@@ -65,7 +65,7 @@ public:
         Bytes p(12 + n + 16); header(p.data(), c);
         uint8_t nn[12]; nonce(nn, c);
         if (!tx_.seal(nn, p.data(), 12, d, n, p.data() + 12)) return;
-        out(p.data(), p.size()); ++st_.sent;
+        out(p.data(), p.size()); ++st_.sent; st_.bytes += p.size();
         if (keep_) ring_[c % kWindow] = std::move(p);
     }
     void send(const Bytes& b, const Send& out) { send(b.data(), b.size(), out); }

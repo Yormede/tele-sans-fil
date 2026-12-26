@@ -12,20 +12,35 @@ def txt(h,i): b=C.create_unicode_buffer(1000); u.SendMessageW(u.GetDlgItem(h,i),
 def put(h,i,s): b=C.create_unicode_buffer(s); u.SendMessageW(u.GetDlgItem(h,i),0x0C,0,C.cast(b,C.c_void_p))
 def click(h,i): u.PostMessageW(u.GetDlgItem(h,i),0xF5,None,None)
 if os.path.exists('build/code.txt'): os.remove('build/code.txt')
-si=subprocess.STARTUPINFO(); si.dwFlags=1; si.wShowWindow=4; p=subprocess.Popen([os.path.abspath('build/appli.exe')],startupinfo=si); h=None
+si=subprocess.STARTUPINFO(); si.dwFlags=1; si.wShowWindow=4; p=subprocess.Popen([os.path.abspath(sys.argv[1] if len(sys.argv)>1 else 'build/appli.exe')],startupinfo=si); h=None
 for _ in range(50):
     time.sleep(.1); h=u.FindWindowW('EcranSansFil',None)
     if h: break
+ecrans=lambda: subprocess.run(['powershell','-NoProfile','-ExecutionPolicy','Bypass','-File','tests/etat_ecrans.ps1'],capture_output=True,text=True,errors='replace').stdout.strip()
+muet=lambda: subprocess.run(['build/essai_muet.exe','etat'],capture_output=True,text=True).stdout.strip()
+def attendre(mot,n=60):
+    for _ in range(n):
+        time.sleep(.25)
+        if mot in txt(h,116): return True
+    print('ATTENTE RATEE',mot,'|',txt(h,116)); return False
+def essai(nom,mode,secs=10,couper=False):
+    click(h,mode); time.sleep(.3)
+    if couper: click(h,113); time.sleep(.3)
+    click(h,114); attendre('Connect'); time.sleep(secs); print('==',nom,'|',txt(h,116)); print(txt(h,115)); print(ecrans()); print(muet()); shot(h,'build/ihm-%s.png'%nom)
+volume=lambda: u.SendMessageW(u.GetDlgItem(h,111),0x400,None,None)
 try:
-    put(h,100,'127.0.0.1'); time.sleep(.3); shot(h,'build/ihm1.png'); click(h,102); 
-    for _ in range(40):
-        time.sleep(.2)
-        if os.path.exists('build/code.txt') and 'code' in txt(h,116): break
-    print('info :',txt(h,116)); put(h,103,open('build/code.txt').read()); click(h,104); time.sleep(2.5); print('info :',txt(h,116))
-    click(h,106); time.sleep(.3); click(h,114); time.sleep(6); print('info :',txt(h,116)); print(txt(h,115)); shot(h,'build/ihm2.png')
-    u.SendMessageW(u.GetDlgItem(h,111),0x405,1,40); u.SendMessageW(h,0x114,None,None); time.sleep(1.5)
-    click(h,114); time.sleep(1.5); print('info :',txt(h,116))
-    click(h,107); time.sleep(.3); click(h,114); time.sleep(4); print('hp :',txt(h,116)); print(txt(h,115)); click(h,114); time.sleep(1)
+    print('volume de depart',volume(),'| info :',txt(h,116)); shot(h,'build/ihm1.png')
+    if '--plante' in sys.argv:
+        essai('plante',105,6,True); p.kill(); time.sleep(3); print('apres arret brutal'); print(ecrans()); print(muet()); sys.exit()
+    if not u.IsWindowEnabled(u.GetDlgItem(h,114)):
+        click(h,101); time.sleep(2.5); print('chercher :',txt(h,116),'|',txt(h,100)); put(h,100,'127.0.0.1'); time.sleep(.3); click(h,102)
+        for _ in range(40):
+            time.sleep(.2)
+            if os.path.exists('build/code.txt') and 'code' in txt(h,116): break
+        put(h,103,open('build/code.txt').read()); click(h,104); attendre('associ'); print('info :',txt(h,116))
+    essai('deuxieme',105,12); click(h,114); time.sleep(2.5); print('apres arret'); print(ecrans())
+    essai('copie',106,8,True); click(h,114); time.sleep(1.5); print('apres arret :',muet()); click(h,113)
+    essai('hp',107,4); click(h,114); time.sleep(1)
 finally:
     u.PostMessageW(h,0x10,None,None)
     try: p.wait(8); print('fermeture',p.returncode)

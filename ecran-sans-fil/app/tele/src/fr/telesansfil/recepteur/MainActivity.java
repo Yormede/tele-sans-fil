@@ -31,6 +31,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private static native boolean start(Surface s, String dir, String name);
     private static native void stop();
+    private static native void sound(int usage, int content, int bursts, int perf, int exclusive);
     private static native void command(int c);   // 1 accepter, 2 refuser, 3 arrêter
     /** connecté;association;code;PC;image;son;verrouillé;texte des mesures;appareil prêt */
     private static native String[] status();
@@ -82,9 +83,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
         WifiManager w = getApplicationContext().getSystemService(WifiManager.class);
         if (w != null) {
-            lowLatency = w.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "ecran-sans-fil");
+            int mode = getIntent().getIntExtra("wifi", WifiManager.WIFI_MODE_FULL_LOW_LATENCY);   // essais : 3 hautes performances, 0 aucun
+            if (mode != 0) lowLatency = w.createWifiLock(mode, "ecran-sans-fil");
             multicast = w.createMulticastLock("ecran-sans-fil");
-            lowLatency.setReferenceCounted(false);
+            if (lowLatency != null) lowLatency.setReferenceCounted(false);
             multicast.setReferenceCounted(false);
         }
     }
@@ -103,7 +105,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     @Override public void surfaceCreated(SurfaceHolder h) {
         String name = Settings.Global.getString(getContentResolver(), "device_name");
-        if (lowLatency != null) { lowLatency.acquire(); multicast.acquire(); }
+        if (lowLatency != null) lowLatency.acquire();
+        if (multicast != null) multicast.acquire();
+        int[] o = getIntent().getIntArrayExtra("son");
+        if (o != null && o.length == 5) sound(o[0], o[1], o[2], o[3], o[4]);
+        if (getIntent().getBooleanExtra("mesure_son", false)) new Thread(MainActivity::measureTracks).start();
         running = start(h.getSurface(), getFilesDir().getAbsolutePath(), name == null ? "Télé" : name);
         ui.removeCallbacks(refresh);
         ui.post(refresh);
@@ -115,7 +121,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         ui.removeCallbacks(refresh);
         stop();
         running = false;
-        if (lowLatency != null) { lowLatency.release(); multicast.release(); }
+        if (lowLatency != null) lowLatency.release();
+        if (multicast != null) multicast.release();
     }
 
     private final Runnable refresh = new Runnable() {
@@ -125,12 +132,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     };
 
+    /** Ne redessine que ce qui change. */
+    private static void put(TextView t, String s) { if (!s.contentEquals(t.getText())) t.setText(s); }
+
     private void show() {
         if (!running) {
-            title.setText("L'appli n'a pas pu démarrer");
-            text.setText("Le port réseau est peut-être déjà pris. Ferme l'appli et rouvre-la.");
-            code.setText("");
-            hint.setText("");
+            put(title, "L'appli n'a pas pu démarrer");
+            put(text, "Le port réseau est peut-être déjà pris. Ferme l'appli et rouvre-la.");
+            put(code, "");
+            put(hint, "");
             return;
         }
         String[] s = status();
@@ -139,22 +149,48 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         boolean image = s[4].equals("1");
         home.setVisibility(connected && image ? View.GONE : View.VISIBLE);
         stats.setVisibility(connected && (details || s[4].equals("0")) ? View.VISIBLE : View.GONE);
-        stats.setText(s[7]);
-        code.setVisibility(View.GONE);
+        put(stats, s[7]);
+        code.setVisibility(!connected && pairing == 2 ? View.VISIBLE : View.GONE);
         if (connected) {
-            title.setText("Haut-parleur du PC");
-            text.setText(s[5].equals("1") ? "Le son du PC sort sur cette télé." : "Connexion en cours…");
-            hint.setText("Retour, deux fois : arrêter");
+            put(title, "Haut-parleur du PC");
+            put(text, s[5].equals("1") ? "Le son du PC sort sur cette télé." : "Connexion en cours…");
+            put(hint, "Retour, deux fois : arrêter");
         } else if (pairing == 2) {
-            title.setText("Associer « " + s[3] + " » ?");
-            text.setText("Tape ce code sur le PC, puis appuie sur OK ici.");
-            code.setText(s[2]);
-            code.setVisibility(View.VISIBLE);
-            hint.setText("OK : accepter      Retour : refuser");
+            put(title, "Associer « " + s[3] + " » ?");
+            put(text, "Tape ce code sur le PC, puis appuie sur OK ici.");
+            put(code, s[2]);
+            put(hint, "OK : accepter      Retour : refuser");
         } else {
-            title.setText("Écran sans fil");
-            text.setText(pairing == 3 ? "PC associé. Clique sur Démarrer dans l'appli du PC." : "Ouvre l'appli Écran sans fil sur ton PC, sur le même réseau.");
-            hint.setText("Adresse de cette télé : " + address());
+            put(title, "Écran sans fil");
+            put(text, pairing == 3 ? "PC associé. Clique sur Démarrer dans l'appli du PC." : "Ouvre l'appli Écran sans fil sur ton PC, sur le même réseau.");
+            put(hint, "Adresse de cette télé : " + address());
+        }
+    }
+
+    /** Essai : retard d'AudioTrack selon les réglages, en jouant du silence. Résultats dans le journal. */
+    private static void measureTracks() {
+        int[][] v = {{1, 3, 1}, {1, 0, 1}, {14, 0, 1}, {14, 4, 1}, {1, 3, 0}, {14, 0, 0}};   // usage, contenu, faible latence
+        for (int[] c : v) {
+            int min = android.media.AudioTrack.getMinBufferSize(48000, android.media.AudioFormat.CHANNEL_OUT_STEREO, android.media.AudioFormat.ENCODING_PCM_16BIT);
+            android.media.AudioTrack t = new android.media.AudioTrack.Builder()
+                .setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(c[0]).setContentType(c[1]).build())
+                .setAudioFormat(new android.media.AudioFormat.Builder().setSampleRate(48000).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO).build())
+                .setBufferSizeInBytes(min).setPerformanceMode(c[2]).build();
+            t.play();
+            short[] z = new short[480];
+            android.media.AudioTimestamp s = new android.media.AudioTimestamp();
+            java.util.ArrayList<Double> d = new java.util.ArrayList<>();
+            long n = 0, end = System.nanoTime() + 5000000000L;
+            while (System.nanoTime() < end) {
+                int w = t.write(z, 0, z.length);
+                if (w <= 0) break;
+                n += w / 2;
+                if (n > 96000 && t.getTimestamp(s)) d.add((n - s.framePosition) / 48.0 - (System.nanoTime() - s.nanoTime) / 1e6);
+            }
+            Collections.sort(d);
+            android.util.Log.i("EcranSansFil", "AudioTrack usage " + c[0] + ", contenu " + c[1] + ", mode demandé " + c[2] + " obtenu " + t.getPerformanceMode() + ", tampon " + t.getBufferSizeInFrames() + " : médiane " + (d.isEmpty() ? "?" : Math.round(d.get(d.size() / 2) * 10) / 10.0) + " ms, manques " + t.getUnderrunCount());
+            t.stop();
+            t.release();
         }
     }
 

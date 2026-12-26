@@ -28,7 +28,7 @@ inline bool isLocal(const Peer& p) { const uint32_t a = ntohl(p.a.sin_addr.s_add
 class Udp {
 public:
     ~Udp() { close(); }
-    bool open(uint16_t port, bool broadcast = false) {
+    bool open(uint16_t port, bool broadcast = false, bool loopback = false) {   // loopback : ce PC seulement, pour les essais
         close();
 #ifdef _WIN32
         static const bool w = [] { WSADATA d; return WSAStartup(MAKEWORD(2, 2), &d) == 0; }(); if (!w) return false;
@@ -43,7 +43,7 @@ public:
 #else
         setsockopt(s_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 #endif
-        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = INADDR_ANY;
+        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
         if (bind(s_, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { close(); return false; }
         return true;
     }
