@@ -1,0 +1,6 @@
+{
+  "tele": "192.168.1.50:5555",
+  "origines": ["https://mon-pc.exemple.ts.net:8443"],
+  "adb": "adb",
+  "port": 8790
+}

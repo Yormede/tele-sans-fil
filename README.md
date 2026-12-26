@@ -11,7 +11,7 @@ Se servir d'une télé Google TV comme deuxième écran sans fil d'un PC, et com
 | `ecran-sans-fil/synchro` : verrouillage du son et de l'image | Écrit, 28 tests simulés réussis sur PC. Jamais exécuté sur une télé. |
 | Application Windows et application Google TV | En cours d'écriture, pas encore en ligne |
 | Moteur vidéo à très faible latence | À l'étude, pas encore en ligne |
-| Zappette : voir et contrôler la télé depuis le téléphone | En cours, pas encore en ligne |
+| [`zappette`](zappette/) : envoyer des vidéos à la télé, la voir et la contrôler depuis le téléphone | Code en ligne, à compiler soi-même. Détail des essais dans son README. |
 
 ## Le principe du verrouillage
 

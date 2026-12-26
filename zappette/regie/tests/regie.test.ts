@@ -1,0 +1,123 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import { setTimeout as attendre } from "node:timers/promises";
+import WebSocket from "ws";
+import { Regie, type Capture, type Options, type Paquet } from "../src/serveur/regie.ts";
+import { serveurWeb } from "../src/serveur/web.ts";
+import { Genre, ecrireTrame, lireTrame } from "../src/commun/trame.ts";
+
+/** Les minuteries de Windows ont un pas de 15 ms : on attend le résultat, pas une durée. */
+async function jusqua(vrai: () => boolean) { for (let i = 0; i < 200 && !vrai(); i++) await attendre(5); assert.ok(vrai()); }
+
+function banc(t: TestContext, { echecs = 0, allumee = true } = {}) {
+  const j = { ouvertures: [] as Options[], fermetures: 0, touches: [] as string[], textes: [] as string[], cles: 0, enMeme: 0, maxEnMeme: 0, heure: 10_000, recevoir: (_: Paquet) => {}, tomber: (_: string) => {} };
+  const regie = new Regie({
+    allumee: async () => allumee,
+    ouvrir: async (o, recevoir) => {
+      j.ouvertures.push(o); await attendre(1);
+      if (echecs-- > 0) throw new Error("La télé ne répond pas.");
+      j.recevoir = recevoir; j.maxEnMeme = Math.max(j.maxEnMeme, ++j.enMeme);
+      let ferme = false;
+      const c: Capture = {
+        fin: new Promise((r) => { j.tomber = (x) => { if (!ferme) { ferme = true; j.enMeme--; } r(x); }; }),
+        touche: async (x) => { j.touches.push(x); }, texte: async (x) => { j.textes.push(x); }, imageCle: async () => { j.cles++; },
+        fermer: async () => { if (!ferme) { ferme = true; j.enMeme--; } j.fermetures++; await attendre(1); },
+      };
+      return c;
+    },
+  }, { souffle: 60, delais: [5], maintenant: () => j.heure });
+  t.after(() => regie.fermer());
+  const page = () => {
+    const recus: (string | Uint8Array)[] = [];
+    const s = regie.ajouter({ send: (d) => recus.push(d), close() {} });
+    return { s, recus, images: () => recus.filter((r): r is Uint8Array => typeof r !== "string").map((r) => lireTrame(r.slice().buffer)), dit: (o: unknown) => regie.message(s, JSON.stringify(o)) };
+  };
+  const envoi = (genre: Genre, pts = 1) => j.recevoir({ genre, pts, data: new Uint8Array([pts & 255]) });
+  return { j, regie, page, envoi };
+}
+test("trame : aller et retour, y compris un horodatage de 15 jours", () => {
+  const t = { genre: Genre.image, seq: 4_000_000_000, pts: 1_318_191_578_123, data: new Uint8Array([1, 2, 3]) };
+  assert.deepEqual(lireTrame(ecrireTrame(t).buffer), t);
+});
+test("démarre à la première page, s'arrête après la dernière, une seule capture à la fois", async (t) => {
+  const { j, regie, page } = banc(t);
+  await attendre(5); assert.equal(j.ouvertures.length, 0);
+  const a = page(), b = page(); await attendre(10);
+  assert.equal(j.ouvertures.length, 1);
+  regie.retirer(a.s); await attendre(120); assert.equal(regie.captureActive, true);
+  regie.retirer(b.s); await attendre(5); assert.equal(regie.captureActive, true);
+  await attendre(120); assert.equal(regie.captureActive, false); assert.equal(j.fermetures, 1); assert.equal(j.maxEnMeme, 1);
+});
+test("recharger la page ne relance pas la capture", async (t) => {
+  const { j, regie, page } = banc(t);
+  const a = page(); await attendre(10); regie.retirer(a.s); await attendre(5); page(); await attendre(120);
+  assert.equal(j.ouvertures.length, 1); assert.equal(j.fermetures, 0);
+});
+test("page masquée sans son : la capture s'arrête ; avec le son elle continue", async (t) => {
+  const { j, regie, page } = banc(t);
+  const a = page(); await attendre(10); a.dit({ t: "visible", actif: false }); await attendre(120); assert.equal(regie.captureActive, false);
+  a.dit({ t: "visible", actif: true }); a.dit({ t: "son", actif: true }); await attendre(20);
+  a.dit({ t: "visible", actif: false }); await attendre(120); assert.equal(regie.captureActive, true);
+  assert.equal(j.ouvertures.at(-1)!.son, true);
+});
+test("son et débit relancent la capture sans chevauchement", async (t) => {
+  const { j, page } = banc(t);
+  const a = page(); await attendre(10); a.dit({ t: "son", actif: true }); a.dit({ t: "debit", debit: 4 }); await attendre(30);
+  assert.deepEqual(j.ouvertures.at(-1), { debit: 4, son: true }); assert.equal(j.maxEnMeme, 1);
+});
+test("réessaie après un échec et après une coupure", async (t) => {
+  const { j, regie, page } = banc(t, { echecs: 2 });
+  const a = page(); await jusqua(() => regie.captureActive); assert.equal(j.ouvertures.length, 3);
+  assert.ok(a.recus.some((r) => typeof r === "string" && r.includes("ne répond pas")));
+  j.tomber("wifi"); await jusqua(() => j.ouvertures.length === 4 && regie.captureActive);
+});
+test("une page commence toujours par la configuration et une image clé", async (t) => {
+  const { page, envoi } = banc(t);
+  const a = page(); await attendre(10);
+  envoi(Genre.configVideo, 9); envoi(Genre.image); envoi(Genre.imageCle, 2); envoi(Genre.image, 3);
+  assert.deepEqual(a.images().map((i) => i.genre), [Genre.configVideo, Genre.imageCle, Genre.image]);
+});
+test("réseau lent : la file ne grossit pas, on saute au direct, les autres pages ne souffrent pas", async (t) => {
+  const { j, page, envoi } = banc(t);
+  const lent = page(), bon = page(); await attendre(10);
+  envoi(Genre.configVideo); envoi(Genre.imageCle);
+  for (let i = 0; i < 300; i++) { j.heure += 16; envoi(Genre.image, i); bon.dit({ t: "vu", seq: bon.images().at(-1)!.seq }); }
+  assert.ok(lent.images().length < 50, `${lent.images().length} images en file`); assert.equal(bon.images().length, 302);
+  const avant = lent.images().length;
+  lent.dit({ t: "vu", seq: lent.images().at(-1)!.seq });
+  j.heure += 1100; const cles = j.cles; envoi(Genre.image); assert.equal(j.cles, cles + 1);
+  envoi(Genre.imageCle, 77);
+  assert.deepEqual(lent.images().slice(avant).map((i) => i.genre), [Genre.configVideo, Genre.imageCle]);
+});
+test("le son ne va qu'à ceux qui l'ont demandé", async (t) => {
+  const { page, envoi } = banc(t);
+  const a = page(), b = page(); a.dit({ t: "son", actif: true }); await attendre(20); envoi(Genre.son);
+  assert.equal(a.images().length, 1); assert.equal(b.images().length, 0);
+});
+test("les touches passent, le reste non", async (t) => {
+  const { j, page } = banc(t);
+  const a = page(); await attendre(10);
+  assert.equal(a.dit({ t: "touche", touche: "ok" }), true); assert.equal(a.dit({ t: "shell", commande: "reboot" }), false); assert.equal(a.dit({ t: "texte", texte: "été" }), true);
+  assert.deepEqual(j.touches, ["ok"]); assert.deepEqual(j.textes, ["été"]);
+});
+test("HTTP et WebSocket : Host, Origin, chemins", async (t) => {
+  const { regie, page: _ } = banc(t);
+  let port = 0;
+  const http = serveurWeb(regie, () => [`http://127.0.0.1:${port}`]);
+  http.listen(0, "127.0.0.1"); await once(http, "listening"); port = (http.address() as AddressInfo).port;
+  t.after(() => { http.close(); http.closeAllConnections(); });
+  const u = `http://127.0.0.1:${port}`;
+  assert.equal((await fetch(u)).status, 200);
+  for (const c of ["/../package.json", "/%2e%2e/package.json", "/src/serveur/tele.ts", "/constructor"]) assert.equal((await fetch(u + c)).status, 404, c);
+  assert.equal((await fetch(u, { method: "POST" })).status, 405);
+  assert.equal((await fetch(u.replace("127.0.0.1", "localhost")).catch(() => ({ status: 403 }))).status, 403);
+  const essai = (origin?: string, chemin = "/direct") => new Promise<string>((r) => {
+    const ws = new WebSocket(u.replace("http", "ws") + chemin, { ...(origin ? { origin } : {}) });
+    ws.on("open", () => { ws.terminate(); r("ouvert"); }); ws.on("error", (e) => r(e.message));
+  });
+  assert.equal(await essai(u), "ouvert");
+  for (const o of [undefined, "https://pirate.fr", "null"]) assert.match(await essai(o), /403/);
+  assert.match(await essai(u, "/autre"), /403/);
+});

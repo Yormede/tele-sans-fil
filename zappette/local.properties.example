@@ -1,0 +1,6 @@
+# Copier en local.properties. Barres obliques « / » même sous Windows.
+sdk.dir=/chemin/vers/android-sdk
+
+# Facultatif : valeurs déjà remplies à la première ouverture de l'appli.
+# zappette.tele=192.168.1.50
+# zappette.regie=https://mon-pc.exemple.ts.net:8443/

@@ -1,0 +1,38 @@
+# Compilation
+.gradle/
+.kotlin/
+build/
+dist/
+*.apk
+*.aab
+*.log
+captures/
+
+# Réglages propres à chacun
+local.properties
+regie/config.json
+.env
+.env.*
+
+# Clés et certificats
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.der
+
+# Régie
+node_modules/
+regie/vendor/
+
+# Python, éditeurs, système
+__pycache__/
+*.pyc
+.venv/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

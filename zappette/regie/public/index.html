@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#101418">
+<title>Régie de la télé</title>
+<link rel="icon" href="/icone.svg">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/page/page.js"></script>
+</head>
+<body>
+<main>
+  <section class="image" aria-label="Écran de la télé">
+    <div id="cadre" class="attente">
+      <canvas id="ecran" width="1920" height="1080"></canvas>
+      <p id="message" role="status">Connexion à la régie.</p>
+      <div id="noir" hidden>
+        <strong>L'image de la télé arrive en noir.</strong>
+        <p>Netflix, Prime Video et d'autres protègent leurs vidéos contre la copie d'écran. La vidéo joue normalement sur la télé, et les touches marchent toujours.</p>
+      </div>
+    </div>
+    <div class="barre">
+      <span id="chiffres"></span>
+      <button id="son" type="button" aria-pressed="false">Écouter ici</button>
+      <label><span>Débit </span><select id="debit" aria-label="Débit"><option value="2">2 Mbit/s</option><option value="4">4 Mbit/s</option><option value="8" selected>8 Mbit/s</option><option value="16">16 Mbit/s</option></select></label>
+      <button id="plein" type="button">Plein écran</button>
+    </div>
+    <p class="note" id="avis-son" role="status"></p>
+    <p class="note" id="spectateurs"></p>
+  </section>
+
+  <section class="commande" aria-label="Télécommande">
+    <div class="rangee">
+      <button type="button" data-touche="marche" aria-label="Marche ou arrêt" title="Marche ou arrêt">Marche</button>
+      <button type="button" data-touche="retour">Retour</button>
+      <button type="button" data-touche="accueil">Accueil</button>
+    </div>
+    <div class="croix">
+      <button type="button" data-touche="haut" aria-label="Haut"><svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+      <button type="button" data-touche="gauche" aria-label="Gauche"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+      <button type="button" data-touche="ok">OK</button>
+      <button type="button" data-touche="droite" aria-label="Droite"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+      <button type="button" data-touche="bas" aria-label="Bas"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    </div>
+    <div class="rangee">
+      <button type="button" data-touche="volumeMoins" aria-label="Baisser le volume de la télé">Son −</button>
+      <button type="button" data-touche="muet" aria-label="Muet sur la télé">Muet</button>
+      <button type="button" data-touche="volumePlus" aria-label="Monter le volume de la télé">Son +</button>
+    </div>
+    <div class="rangee"><button type="button" data-touche="lecture">Lecture / pause</button></div>
+
+    <form id="saisie">
+      <label for="texte">Écrire sur la télé</label>
+      <div class="ligne">
+        <input id="texte" maxlength="300" autocomplete="off" autocapitalize="off" enterkeyhint="send">
+        <button id="envoyer">Envoyer</button>
+      </div>
+      <div class="rangee">
+        <button type="button" data-touche="effacer">Effacer</button>
+        <button type="button" data-touche="entrer">Valider</button>
+      </div>
+    </form>
+
+    <details class="clavier">
+      <summary>Clavier du PC</summary>
+      <p>Flèches et Entrée pour naviguer, Échap pour retour, H pour l'accueil, Espace pour lecture ou pause, + et − pour le volume, M pour muet.</p>
+      <label class="case"><input type="checkbox" id="directe"> Envoyer ce que je tape directement à la télé</label>
+    </details>
+  </section>
+</main>
+</body>
+</html>

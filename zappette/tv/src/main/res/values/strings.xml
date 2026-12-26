@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Zappette TV</string>
+    <string name="ready">Zappette est prête</string>
+    <string name="hint">Sur ton téléphone : Partager, puis Zappette. La vidéo s\'ouvre ici.</string>
+    <string name="resume">Reprendre « %1$s »</string>
+    <string name="untitled">Vidéo</string>
+    <string name="back_hint">Appuie sur Retour pour fermer.</string>
+</resources>
