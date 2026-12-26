@@ -21,6 +21,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#pragma comment(lib, "gdi32")
 #pragma comment(lib, "d3d11")
 #pragma comment(lib, "dxgi")
 #pragma comment(lib, "d3dcompiler")
@@ -71,13 +72,13 @@ public:
         D3D11_TEXTURE2D_DESC t{}; t.Width = UINT(w); t.Height = UINT(h); t.MipLevels = t.ArraySize = 1; t.Format = DXGI_FORMAT_B8G8R8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; hr(dev->CreateTexture2D(&t, nullptr, &comp_), "texture"); hr(dev->CreateRenderTargetView(comp_.Get(), nullptr, &rtv_), "cible");
     }
     void paint(int n) { ComPtr<ID3D11DeviceContext1> c1; if (FAILED(ctx.As(&c1))) return; for (int i = 0; i < 40; ++i) { const float k[4] = {float((i * 37 + n) % 255) / 255, float((i * 91) % 255) / 255, float((n * 3) % 255) / 255, 1}; const LONG x = LONG((i * 97 + n * 9) % w), y = LONG((i * 53) % h); D3D11_RECT r{x, y, x + 300, y + 200}; c1->ClearView(rtv_.Get(), k, &r, 1); } }
-    void close() { dup_.Reset(); base_.Reset(); comp_.Reset(); rtv_.Reset(); cur_[0].Reset(); cur_[1].Reset(); ctx.Reset(); dev.Reset(); }
+    void close() { noteView_.Reset(); note_.clear(); noteNew_ = false; dup_.Reset(); base_.Reset(); comp_.Reset(); rtv_.Reset(); cur_[0].Reset(); cur_[1].Reset(); ctx.Reset(); dev.Reset(); }
 
     // Attend un changement, au plus waitMs. captureUs : heure où Windows a présenté l'image.
     Got next(UINT waitMs, int64_t& captureUs) {
         DXGI_OUTDUPL_FRAME_INFO fi{}; ComPtr<IDXGIResource> r;
         const HRESULT x = dup_->AcquireNextFrame(waitMs, &fi, &r);
-        if (x == DXGI_ERROR_WAIT_TIMEOUT) return Got::Same;
+        if (x == DXGI_ERROR_WAIT_TIMEOUT) { if (!noteNew_ || !have_) return Got::Same; captureUs = nowUs(); compose(); return Got::New; }
         if (FAILED(x)) return Got::Lost;
         bool changed = false; captureUs = nowUs();
         if (fi.LastPresentTime.QuadPart || !have_) {
@@ -91,13 +92,35 @@ public:
             visible_ = v; if (v) pos_ = fi.PointerPosition.Position;
         }
         dup_->ReleaseFrame();
-        if (!changed || !have_) return Got::Same;
-        ctx->CopyResource(comp_.Get(), base_.Get());
-        if (visible_) pointer();
-        return Got::New;
+        if (!(changed || noteNew_) || !have_) return Got::Same;
+        compose(); return Got::New;
+    }
+    // Texte écrit dans l'image, en haut à gauche. La télé n'a ainsi rien à dessiner par-dessus la vidéo.
+    void note(const std::wstring& t) {
+        if (t == note_ || !vs_) return; note_ = t; noteNew_ = true; noteView_.Reset(); if (t.empty()) return;
+        const int size = std::max(16, h / 45), pad = size * 2 / 3; HDC dc = CreateCompatibleDC(nullptr); HFONT f = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI"); HGDIOBJ of = SelectObject(dc, f);
+        RECT r{0, 0, w - 4 * pad, 0}; DrawTextW(dc, t.c_str(), -1, &r, DT_CALCRECT | DT_NOPREFIX); noteW_ = UINT(std::min<int>(w - 2 * pad, r.right + 2 * pad)); noteH_ = UINT(std::min<int>(h - 2 * pad, r.bottom + 2 * pad));
+        BITMAPINFO bi{}; bi.bmiHeader = {sizeof bi.bmiHeader, LONG(noteW_), -LONG(noteH_), 1, 32, BI_RGB}; void* px = nullptr; HBITMAP b = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &px, nullptr, 0);
+        if (b && px) {
+            HGDIOBJ ob = SelectObject(dc, b); memset(px, 0, size_t(noteW_) * noteH_ * 4); SetTextColor(dc, RGB(255, 255, 255)); SetBkMode(dc, TRANSPARENT); r = {pad, pad, LONG(noteW_) - pad, LONG(noteH_) - pad}; DrawTextW(dc, t.c_str(), -1, &r, DT_NOPREFIX); GdiFlush();
+            auto* p = static_cast<uint32_t*>(px); for (size_t i = 0; i < size_t(noteW_) * noteH_; ++i) p[i] = (p[i] & 0xffffff) | (190 + (p[i] & 255) * 65 / 255) << 24;
+            D3D11_TEXTURE2D_DESC d{}; d.Width = noteW_; d.Height = noteH_; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE; D3D11_SUBRESOURCE_DATA sd{px, noteW_ * 4, 0}; ComPtr<ID3D11Texture2D> x; if (SUCCEEDED(dev->CreateTexture2D(&d, &sd, &x))) dev->CreateShaderResourceView(x.Get(), nullptr, &noteView_);
+            SelectObject(dc, ob);
+        }
+        if (b) DeleteObject(b); SelectObject(dc, of); DeleteObject(f); DeleteDC(dc);
     }
 
 private:
+    void compose() {
+        noteNew_ = false; ctx->CopyResource(comp_.Get(), base_.Get()); if (visible_) pointer();
+        if (noteView_) { quads(float(h / 45), float(h / 45), noteW_, noteH_); draw(noteView_.Get(), 0); done(); }
+    }
+    void quads(float x, float y, UINT qw, UINT qh) {
+        ID3D11RenderTargetView* rt = rtv_.Get(); ctx->OMSetRenderTargets(1, &rt, nullptr); D3D11_VIEWPORT vp{x, y, float(qw), float(qh), 0, 1}; ctx->RSSetViewports(1, &vp);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ctx->IASetInputLayout(nullptr); ctx->VSSetShader(vs_.Get(), nullptr, 0); ctx->PSSetShader(ps_.Get(), nullptr, 0); ID3D11SamplerState* s = sam_.Get(); ctx->PSSetSamplers(0, 1, &s);
+    }
+    void draw(ID3D11ShaderResourceView* v, int mix) { ctx->PSSetShaderResources(0, 1, &v); ctx->OMSetBlendState(mix_[mix].Get(), nullptr, ~0u); ctx->Draw(3, 0); }
+    void done() { ID3D11RenderTargetView* rt = nullptr; ctx->OMSetRenderTargets(1, &rt, nullptr); }
     void shaders() {
         static const char* s = "Texture2D t:register(t0);SamplerState s:register(s0);struct V{float4 p:SV_Position;float2 u:TEXCOORD;};"
             "V vs(uint i:SV_VertexID){V o;o.u=float2((i<<1)&2,i&2);o.p=float4(o.u*float2(2,-2)+float2(-1,1),0,1);return o;}float4 ps(V v):SV_Target{return t.Sample(s,v.u);}";
@@ -124,14 +147,10 @@ private:
         }
         cw_ = cw; ch_ = ch;
     }
-    void pointer() {
-        ID3D11RenderTargetView* rt = rtv_.Get(); ctx->OMSetRenderTargets(1, &rt, nullptr); D3D11_VIEWPORT vp{float(pos_.x), float(pos_.y), float(cw_), float(ch_), 0, 1}; ctx->RSSetViewports(1, &vp);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ctx->IASetInputLayout(nullptr); ctx->VSSetShader(vs_.Get(), nullptr, 0); ctx->PSSetShader(ps_.Get(), nullptr, 0); ID3D11SamplerState* s = sam_.Get(); ctx->PSSetSamplers(0, 1, &s);
-        for (int k = 0; k < 2; ++k) if (cur_[k]) { ID3D11ShaderResourceView* v = cur_[k].Get(); ctx->PSSetShaderResources(0, 1, &v); ctx->OMSetBlendState(mix_[k].Get(), nullptr, ~0u); ctx->Draw(3, 0); }
-        rt = nullptr; ctx->OMSetRenderTargets(1, &rt, nullptr);
-    }
+    void pointer() { quads(float(pos_.x), float(pos_.y), cw_, ch_); for (int k = 0; k < 2; ++k) if (cur_[k]) draw(cur_[k].Get(), k); done(); }
     ComPtr<IDXGIOutputDuplication> dup_; ComPtr<ID3D11Texture2D> base_, comp_; ComPtr<ID3D11RenderTargetView> rtv_; ComPtr<ID3D11ShaderResourceView> cur_[2]; ComPtr<ID3D11BlendState> mix_[2];
     ComPtr<ID3D11VertexShader> vs_; ComPtr<ID3D11PixelShader> ps_; ComPtr<ID3D11SamplerState> sam_; POINT pos_{}; UINT cw_ = 0, ch_ = 0; bool visible_ = false, have_ = false;
+    std::wstring note_; bool noteNew_ = false; UINT noteW_ = 0, noteH_ = 0; ComPtr<ID3D11ShaderResourceView> noteView_;
 };
 
 struct Encoded { const uint8_t* data; size_t size; int64_t captureUs, startUs; bool key; };

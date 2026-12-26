@@ -21,7 +21,10 @@ public:
         const double want = !on ? 0 : heard_ < 1 ? db_ : std::max(-6.0, std::min(12.0, kTarget - lufs(mean_)));
         db_ += std::max(-3 * dt, std::min(1.5 * dt, want - db_));
         if (!on && std::abs(db_) < 0.01 && env_ > 0.999f) { db_ = 0; last_ = 1; env_ = 1; return; }   // éteint : son intact, bit à bit
-        const float g = float(std::pow(10, db_ / 20)), top = peak * g, need = top > kCeiling ? kCeiling / top : 1.f;
+        // Dans les pauses, le relèvement se retire : sinon le souffle de fond monterait avec les voix.
+        fast_ += (power - fast_) * std::min(1.0, dt / 0.03); const double open = std::max(0.0, std::min(1.0, (lufs(std::max(fast_, power)) + 60) / 8));
+        open_ += (open - open_) * std::min(1.0, dt / (open > open_ ? 0.01 : 0.3));
+        const float g = float(std::pow(10, (db_ > 0 ? db_ * open_ : db_) / 20)), top = peak * g, need = top > kCeiling ? kCeiling / top : 1.f;
         env_ = std::min(need, env_ + (1 - env_) * float(std::min(1.0, dt / 0.15)));
         const float to = g * env_, from = last_; last_ = to;
         for (int i = 0; i < n; ++i) { const float k = to < from ? from + (to - from) * std::min(1.f, float(i + 1) / 48) : from + (to - from) * float(i + 1) / n;
@@ -35,6 +38,6 @@ private:
     struct Biquad { double b0, b1, b2, a1, a2, z1 = 0, z2 = 0; double run(double x) { const double y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; } };
     Biquad shelf_[2] = {{1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585}, {1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585}};
     Biquad hp_[2] = {{1, -2, 1, -1.99004745483398, 0.99007225036621}, {1, -2, 1, -1.99004745483398, 0.99007225036621}};
-    double short_ = 0, mean_ = 0, heard_ = 0, quiet_ = 0, db_ = 0; float env_ = 1, last_ = 1;
+    double short_ = 0, mean_ = 0, heard_ = 0, quiet_ = 0, db_ = 0, fast_ = 0, open_ = 0; float env_ = 1, last_ = 1;
 };
 }

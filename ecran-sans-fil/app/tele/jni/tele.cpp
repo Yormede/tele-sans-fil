@@ -186,7 +186,7 @@ extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_sto
 }
 // La surface disparaît : on lâche le décodeur tout de suite, mais la liaison avec le PC reste ouverte.
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_detach(JNIEnv*, jclass) { if (!g || !g->win) return; g->shown = 0; g->call([] { g->rx.detach(); g->dec.window(nullptr); }); ANativeWindow_release(g->win); g->win = nullptr; LOG("surface perdue"); }
-extern "C" JNIEXPORT jint JNICALL Java_fr_telesansfil_recepteur_MainActivity_ask(JNIEnv*, jclass) { const int a = g ? int(g->rx.takeAsk()) : 0; if (a) LOG("image bloquée : %s", a == 1 ? "nouvelle surface" : "réouverture de l'appli"); return a; }
+extern "C" JNIEXPORT jint JNICALL Java_fr_telesansfil_recepteur_MainActivity_ask(JNIEnv*, jclass) { const int a = g ? int(g->rx.takeAsk(clockUs())) : 0; if (a) LOG("image bloquée : %s", a == 1 ? "nouvelle surface" : "nouvel affichage complet"); return a; }
 // Essai : retard d'AAudio selon les réglages, en jouant du silence. Résultats dans le journal.
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_measureSound(JNIEnv*, jclass) {
     const SoundOption keep = opt; const int LL = AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, NO = AAUDIO_PERFORMANCE_MODE_NONE;
@@ -198,11 +198,11 @@ extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_mea
     opt = keep;
 }
 extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_testSound(JNIEnv*, jclass, jint ms) { if (g) g->rx.testSound(ms); }
-extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_command(JNIEnv*, jclass, jint c) { if (g) { if (c == 1) g->rx.userAccept(); else if (c == 2) g->rx.userRefuse(); else if (c == 3) g->rx.userStop(); else if (c == 5) g->rx.userNoSound(); } }
+extern "C" JNIEXPORT void JNICALL Java_fr_telesansfil_recepteur_MainActivity_command(JNIEnv*, jclass, jint c) { if (g) { if (c == 1) g->rx.userAccept(); else if (c == 2) g->rx.userRefuse(); else if (c == 3) g->rx.userStop(); else if (c == 5) g->rx.userNoSound(); else if (c > 10) g->rx.hint(tvson::Receiver::Hint(c - 10)); } }
 extern "C" JNIEXPORT jobjectArray JNICALL Java_fr_telesansfil_recepteur_MainActivity_status(JNIEnv* e, jclass) {
     Receiver::Status s; if (g) s = g->rx.status(); const Report& r = s.report; char t[700]; static const char* names[] = {"attente", "réserve", "lecture"};
     std::snprintf(t, sizeof t, "%dx%d %s   %s\nlatence image %.0f ms (p99 %.0f)   son %.0f ms\ndécodage %.1f ms (p99 %.1f)   aller-retour réseau %.1f ms\nimages %u   jetées %u   arrêts communs %u\npaquets perdus %u   récupérés %u   abandonnés %u\nécart image/son %.0f ms   état %s", s.cfg.w, s.cfg.h, s.cfg.codec ? "H.264" : "HEVC", s.cfg.locked ? "verrouillé" : "rapide",
         r.totalP50 / 10., r.totalP99 / 10., r.audioTotal / 10., r.decodeP50 / 10., r.decodeP99 / 10., r.rtt / 10., r.shown, r.dropped, r.stalls, r.missing, r.recovered, r.abandoned, r.avError / 10., names[r.state < 3 ? r.state : 0]);
-    const std::string v[] = {s.connected ? "1" : "0", std::to_string(s.pairing), s.code, s.pc, s.configured && s.cfg.video ? "1" : "0", s.configured && s.cfg.audio ? "1" : "0", s.cfg.locked ? "1" : "0", t, std::to_string(s.blocked), s.waiting ? "1" : "0", s.lost ? "1" : "0", std::to_string(s.silentUs / 1000), std::to_string(s.soundLostUs / 1000), s.noSound ? "1" : "0"};
-    jobjectArray a = e->NewObjectArray(14, e->FindClass("java/lang/String"), nullptr); for (int i = 0; i < 14; ++i) { jstring j = e->NewStringUTF(v[i].c_str()); e->SetObjectArrayElement(a, i, j); e->DeleteLocalRef(j); } return a;
+    const std::string v[] = {s.connected ? "1" : "0", std::to_string(s.pairing), s.code, s.pc, s.configured && s.cfg.video ? "1" : "0", s.configured && s.cfg.audio ? "1" : "0", s.cfg.locked ? "1" : "0", t, std::to_string(s.blocked), s.waiting ? "1" : "0", s.lost ? "1" : "0", std::to_string(s.silentUs / 1000), std::to_string(s.soundLostUs / 1000), s.noSound ? "1" : "0", s.flowing ? "1" : "0"};
+    const jsize n = jsize(std::size(v)); jobjectArray a = e->NewObjectArray(n, e->FindClass("java/lang/String"), nullptr); for (jsize i = 0; i < n; ++i) { jstring j = e->NewStringUTF(v[i].c_str()); e->SetObjectArrayElement(a, i, j); e->DeleteLocalRef(j); } return a;
 }

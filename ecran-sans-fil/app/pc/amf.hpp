@@ -14,6 +14,7 @@ class Amf {
 public:
     struct Packet { const uint8_t* data; size_t size; int64_t tag; bool key; };
     using Out = std::function<void(const Packet&)>;
+    static inline int preset = AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED; static inline double reserve = 1;   // reserve : taille maximale d'une image, en multiples de la moyenne
     ~Amf() { close(); }
     static bool supports(const LUID& id) { ComPtr<IDXGIFactory1> f; ComPtr<IDXGIAdapter1> a; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false; for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; ++i) { DXGI_ADAPTER_DESC1 d; a->GetDesc1(&d); if (!memcmp(&d.AdapterLuid, &id, sizeof id)) return d.VendorId == 0x1002; } return false; }
 
@@ -24,7 +25,7 @@ public:
         auto init = reinterpret_cast<AMFInit_Fn>(GetProcAddress(dll, AMF_INIT_FUNCTION_NAME)); amf::AMFFactory* f = nullptr; if (!init) throw std::runtime_error("AMF absent de ce PC");
         ok(init(AMF_FULL_VERSION, &f), "version du pilote"); ok(f->CreateContext(&ctx_), "contexte"); ok(ctx_->InitDX11(dev), "Direct3D"); ok(f->CreateComponent(ctx_, AMFVideoEncoder_HEVC, &enc_), "encodeur HEVC");
         must(AMF_VIDEO_ENCODER_HEVC_USAGE, amf_int64(AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY)); must(AMF_VIDEO_ENCODER_HEVC_FRAMESIZE, AMFConstructSize(w, h)); must(AMF_VIDEO_ENCODER_HEVC_FRAMERATE, AMFConstructRate(fps, 1));
-        may(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, amf_int64(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED)); must(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, amf_int64(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR)); rate(kbps);
+        may(AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, amf_int64(preset)); must(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, amf_int64(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR)); rate(kbps);
         may(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE, false); may(AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE, true); may(AMF_VIDEO_ENCODER_HEVC_MAX_NUM_REFRAMES, amf_int64(1)); may(AMF_VIDEO_ENCODER_HEVC_SLICES_PER_FRAME, amf_int64(1));
         may(AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, amf_int64(0)); may(AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT, amf_int64(50)); may(AMF_VIDEO_ENCODER_HEVC_NOMINAL_RANGE, false);
         may(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PROFILE, amf_int64(AMF_VIDEO_CONVERTER_COLOR_PROFILE_709)); may(AMF_VIDEO_ENCODER_HEVC_OUTPUT_TRANSFER_CHARACTERISTIC, amf_int64(AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709)); may(AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES, amf_int64(AMF_COLOR_PRIMARIES_BT709));
@@ -50,7 +51,7 @@ private:
     void ok(AMF_RESULT r, const char* w) { if (r != AMF_OK) throw std::runtime_error(std::string("AMF, ") + w + " : erreur " + std::to_string(int(r))); }
     template <class T> void must(const wchar_t* k, const T& v) { ok(enc_->SetProperty(k, v), "réglage obligatoire"); }
     template <class T> void may(const wchar_t* k, const T& v) { enc_->SetProperty(k, v); }   // absent des puces plus anciennes
-    void rate(int kbps) { const amf_int64 b = amf_int64(kbps) * 1000; may(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, b); may(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, b); may(AMF_VIDEO_ENCODER_HEVC_VBV_BUFFER_SIZE, b / fps_); }
+    void rate(int kbps) { const amf_int64 b = amf_int64(kbps) * 1000; may(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, b); may(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, b); may(AMF_VIDEO_ENCODER_HEVC_VBV_BUFFER_SIZE, amf_int64(double(b) / fps_ * reserve)); }
     void loop() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         for (;;) {

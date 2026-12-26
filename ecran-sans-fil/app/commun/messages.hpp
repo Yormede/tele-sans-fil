@@ -7,7 +7,7 @@
 #include <map>
 
 namespace tvson {
-enum Kind : uint8_t { kVideo = 1, kVideoMark, kAudio, kConfig, kPong, kBye,  /* télé vers PC */ kPing = 32, kNack, kKeyRequest, kReport, kByeTv, kPad = 60 /* remplissage, ignoré */ };
+enum Kind : uint8_t { kVideo = 1, kVideoMark, kAudio, kConfig, kPong, kBye,  /* télé vers PC */ kPing = 32, kNack, kKeyRequest, kReport, kByeTv, kHint /* la télé demande au PC d'écrire dans l'image */, kPad = 60 /* remplissage, ignoré */ };
 enum VideoFlags : uint8_t { kFlagKey = 1 };
 
 struct StreamConfig { uint32_t gen = 0; bool video = false, audio = false, locked = true, overlay = false; uint8_t codec = 0; /* 0 HEVC, 1 H.264 */ uint16_t w = 0, h = 0, fps = 60, volume = 100, reserveMs = 0; int16_t offsetMs = 0; };

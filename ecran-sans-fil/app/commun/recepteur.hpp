@@ -33,7 +33,7 @@ struct Window {   // derniers temps mesurés
 
 class Receiver {
 public:
-    struct Status { bool connected = false; int pairing = 0; std::string code, pc; int blocked = 0; bool waiting = false, lost = false; int64_t silentUs = 0, soundLostUs = 0; bool noSound = false; StreamConfig cfg; Report report; bool configured = false; };
+    struct Status { bool connected = false; int pairing = 0; std::string code, pc; int blocked = 0; bool waiting = false, lost = false; int64_t silentUs = 0, soundLostUs = 0; bool noSound = false, flowing = false; StreamConfig cfg; Report report; bool configured = false; };
     TvLink link;
     std::function<void(const Key&)> onNewKey;
 
@@ -45,8 +45,12 @@ public:
     void userStop() { cmd_ = 3; }
     void userNoSound() { cmd_ = 5; }   // son perdu en mode verrouillé : continuer sans lui
     void userLeave() { cmd_ = 4; }   // appli quittée ou télé en veille : le PC attendra le retour
-    enum Ask { Nothing, NewSurface, Reopen };
-    Ask takeAsk() { return Ask(ask_.exchange(0)); }   // ce que l'écran doit faire pour débloquer l'image
+    enum Ask { Nothing, NewSurface, NewView };
+    enum Hint { Ok = 1, Back, SoundGone, Left, Right, Up, Down };
+    // Rien n'est dessiné par-dessus une vidéo qui défile : sur certaines télés, cela arrête tout l'affichage. Le PC l'écrit dans l'image.
+    void hint(Hint h) { cmd_ = 10 + int(h); }
+    // Une demande vieille n'est plus bonne : si l'écran de la télé était arrêté, l'utilisateur a pu quitter l'appli entre-temps.
+    Ask takeAsk(int64_t t) { const int a = ask_.exchange(0); return t - askAt_ < 1500000 ? Ask(a) : Nothing; }   // ce que l'écran doit faire pour débloquer l'image
     // La surface disparaît ou revient (fil du récepteur) : la liaison avec le PC reste ouverte.
     void detach() { teardown(); held_ = true; }
     void attach() { held_ = false; if (link.sec.up() && cfg_.gen) { configure(StreamConfig(cfg_)); say(Bytes{kKeyRequest}); } }
@@ -70,11 +74,11 @@ public:
             if (!udp_.wait(0)) break;
         }
         const int64_t t = clock(); trace.beat = t; trace.stage = stage_; trace.gate = gate_; trace.inside = int(info_.size()); trace.dropped = dropped_;
-        const int c = cmd_.exchange(0); if (c == 5) { if (soundLost_) { noSound_ = true; out_.follow(true); } } else if (c == 3 && !link.sec.up() && had_) quit_ = true; if (c == 3 || c == 4) had_ = false; if (c == 1) link.accept(reply); else if (c == 2) link.refuse(); else if ((c == 3 || c == 4) && link.sec.up()) { say(Bytes{kByeTv, uint8_t(c == 4)}); link.sec.stop(); teardown(); }
+        const int c = cmd_.exchange(0); if (c > 10 && link.sec.up()) say(Bytes{kHint, uint8_t(c - 10)}); if (c == 5) { if (soundLost_) { noSound_ = true; out_.follow(true); } } else if (c == 3 && !link.sec.up() && had_) quit_ = true; if (c == 3 || c == 4) had_ = false; if (c == 1) link.accept(reply); else if (c == 2) link.refuse(); else if ((c == 3 || c == 4) && link.sec.up()) { say(Bytes{kByeTv, uint8_t(c == 4)}); link.sec.stop(); teardown(); }
         Key k; if (link.takeNewKey(k) && onNewKey) onNewKey(k);
         if (link.sec.up() && t - link.sec.lastRxUs() > 4000000) { link.sec.stop(); teardown(); }
         if (link.sec.up()) tick(t, clock);
-        if (t - lastStatus_ > 100000) { lastStatus_ = t; std::lock_guard<std::mutex> l(sm_); st_.connected = link.sec.up(); st_.pairing = int(link.pairing()); st_.code = link.code(); st_.pc = link.pcName(); st_.cfg = cfg_; st_.report = rep_; st_.configured = live_; st_.blocked = blocked_; st_.waiting = gate_ && !gateAgain_; st_.soundLostUs = soundLost_ ? t - soundLost_ : 0; st_.noSound = noSound_; if (live_) had_ = true; st_.lost = had_ && !live_; st_.silentUs = link.sec.up() ? t - link.sec.lastRxUs() : 0; }
+        if (t - lastStatus_ > 100000) { lastStatus_ = t; std::lock_guard<std::mutex> l(sm_); st_.connected = link.sec.up(); st_.pairing = int(link.pairing()); st_.code = link.code(); st_.pc = link.pcName(); st_.cfg = cfg_; st_.report = rep_; st_.configured = live_; st_.blocked = blocked_; st_.waiting = gate_ && !gateAgain_; st_.soundLostUs = soundLost_ ? t - soundLost_ : 0; st_.noSound = noSound_; st_.flowing = live_ && shownAt_ && t - shownAt_ < 600000; if (live_) had_ = true; st_.lost = had_ && !live_; st_.silentUs = link.sec.up() ? t - link.sec.lastRxUs() : 0; }
     }
 
 private:
@@ -196,7 +200,7 @@ private:
     void unblock(int64_t t) {
         if (stage_ >= 4 && t - lastUnblock_ < 5000000) return;
         lastUnblock_ = t; fullAt_ = 0; outs_ = 0; ++unblocks_; stage_ = std::min(stage_ + 1, 4); blocked_ = stage_ >= 4 ? 2 : 1;
-        if (stage_ == 2) ask_ = NewSurface; else if (stage_ == 3) ask_ = Reopen;
+        if (stage_ == 2 || stage_ == 3) { askAt_ = t; ask_ = stage_ == 2 ? NewSurface : NewView; }
         else { StreamConfig c = cfg_; live_ = false; configure(c); say(Bytes{kKeyRequest}); }
         lastReport_ = 0;
     }
@@ -276,7 +280,7 @@ private:
         if (spare > 1000 && p.targetMs() > 15) p.setTarget(std::max(15.0, p.targetMs() - std::min(1.0, double(spare) / 2000)));
     }
     void present(uint32_t id, const Info& i, int64_t at) {
-        const int64_t cap = i.cap; info_.erase(id); dec_.show(id, at); ++shown_; ++trace.handed;
+        const int64_t cap = i.cap; info_.erase(id); dec_.show(id, at); shownAt_ = at; ++shown_; ++trace.handed;
         if (++outs_ > 60 && stage_) stage_ = blocked_ = 0;   // images remises à l'écran, pas seulement décodées : la mise en route en jette beaucoup
         if (locked_ && i.ready < gateEnd_ - 300000) return;   // écran immobile : image gardée pendant la mise en route, son âge n'est pas un retard
         const int64_t e = locked_ ? 0 : dec_.expectedAt(at); if (e) { planned_ = true; realTime_ = false; }   // le calendrier du système est plus régulier que les retours du décodeur, qui s'arrêtent parfois après quelques images
@@ -311,7 +315,7 @@ private:
     bool quit_ = false, had_ = false;   // une diffusion est en cours et personne ne l'a arrêtée
     int64_t soundLost_ = 0; bool noSound_ = false;   // son de la télé perdu depuis
     Config syncCfg_; std::deque<int64_t> dips_; bool gate_ = false, gateAgain_ = false, held_ = false; int64_t gateVideo_ = 0, gateEnd_ = 0, calmAt_ = 0, gateSkip_ = 0; uint64_t gateMiss_ = 0, under_ = 0; int gapsAll_ = 0, gapSeen_ = 0;
-    std::atomic<int> ask_{0}; int stage_ = 0, blocked_ = 0, fails_ = 0, outs_ = 0; int64_t lastOut_ = 0, fullAt_ = 0, lastUnblock_ = 0, fastAt_ = 0;
+    std::atomic<int> ask_{0}; std::atomic<int64_t> askAt_{0}, shownAt_{0}; int stage_ = 0, blocked_ = 0, fails_ = 0, outs_ = 0; int64_t lastOut_ = 0, fullAt_ = 0, lastUnblock_ = 0, fastAt_ = 0;
     bool auto_ = false, late_ = false; int64_t lastCatch_ = 0, margin_ = 8000, dipMin_ = 0, dipSum_ = 0, dipN_ = 0, tuneAt_ = 0, lastStall_ = 0, reach_ = 40000; int stallsSeen_ = 0;
     Window rtt_, decT_, total_, aTotal_, outLag_; Report rep_; uint32_t shown_ = 0, dropped_ = 0, gapAt_ = 0; int pings_ = 0;
     int64_t lastReal_ = 0, firstCap_ = INT64_MIN, gapSince_ = 0, lastStamp_ = 0, lastKey_ = 0, lastFix_ = 0, lastReport_ = 0, lastStatus_ = 0, nextPing_ = 0, err_ = 0, avgErr_ = 0, heardCap_ = 0, heardAt_ = 0;

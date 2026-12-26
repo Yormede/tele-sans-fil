@@ -10,13 +10,13 @@ static void whisper(std::atomic<bool>& run) { CoInitializeEx(nullptr, COINIT_MUL
     UINT32 n = 0, pad = 0; c->GetBufferSize(&n); double ph = 0; c->Start(); while (run) { c->GetCurrentPadding(&pad); BYTE* p; if (n - pad && SUCCEEDED(r->GetBuffer(n - pad, &p))) { auto* s = reinterpret_cast<int16_t*>(p); for (UINT32 i = 0; i < n - pad; ++i) { s[2 * i] = s[2 * i + 1] = int16_t(30 * sin(ph)); ph += 0.0576; } r->ReleaseBuffer(n - pad, 0); } Sleep(20); } c->Stop(); }
 int main(int c, char** v) try {
     if (c < 4) return 2;
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION); timeBeginPeriod(1); setvbuf(stdout, nullptr, _IONBF, 0);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION); timeBeginPeriod(1); if (getenv("BASSE")) SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS); setvbuf(stdout, nullptr, _IONBF, 0);
     Settings s; s.kind = !strcmp(v[1], "hp") ? Settings::Speaker : !strcmp(v[1], "virtuel") ? Settings::Extend : Settings::Mirror; s.locked = !strcmp(v[2], "verrouille"); const int secs = atoi(v[3]); s.simLoss = c > 4 ? atof(v[4]) : 0; const bool cut = c > 5 && atoi(v[5]); if (c > 6) sscanf_s(v[6], "%dx%d", &s.w, &s.h);
     if (getenv("RESERVE")) s.reserveMs = atoi(getenv("RESERVE")); s.pattern = getenv("MIRE") != nullptr;
     const uint16_t port = uint16_t(48000 + GetCurrentProcessId() % 1000);
     std::atomic<bool> tone{getenv("SON") != nullptr}; std::thread wh; if (tone) wh = std::thread([&] { whisper(tone); });
     FakeDecoder d; FakeAudio a; Receiver r(d, a); r.link.name = "Télé simulée"; if (!r.open(port, true)) return 3; const char* out = getenv("FLUX"); if (out) fopen_s(&d.f, out, "wb");
-    std::atomic<bool> run{true}; std::thread tv([&] { while (run) { r.step(nowUs, 1); if (const auto k = r.takeAsk()) { printf("  demande a l'ecran : %s\n", k == Receiver::NewSurface ? "nouvelle surface" : "reouverture"); r.detach(); Sleep(k == Receiver::NewSurface ? 150 : 1200); r.attach(); } } });
+    std::atomic<bool> run{true}; std::thread tv([&] { while (run) { r.step(nowUs, 1); if (const auto k = r.takeAsk(nowUs())) { printf("  demande a l'ecran : %s\n", k == Receiver::NewSurface ? "nouvelle surface" : "reouverture"); r.detach(); Sleep(k == Receiver::NewSurface ? 150 : 1200); r.attach(); } } });
     Engine e; e.pairStart("127.0.0.1", "PC", port); bool done = false;
     for (int i = 0; i < 100 && !done; ++i) { Sleep(50); if (e.pairing() == PcLink::Pairing::Code && r.status().pairing == 2) { const bool same = e.expectedCodeForTests() == r.status().code; printf("codes identiques : %d\n", same); e.pairCode(r.status().code); r.userAccept(); } done = e.pairing() == PcLink::Pairing::Done; }
     if (!done) { printf("ECHEC association\n"); run = false; tv.join(); return 1; }
@@ -24,6 +24,8 @@ int main(int c, char** v) try {
     while (nowUs() - t0 < secs * 1000000ll) {
         Sleep(1000); const int sec = int((nowUs() - t0) / 1000000); const auto x = e.status(); const Report& q = x.tv; worst = std::max<uint32_t>(worst, q.totalP99); if (sec > 3) worstErr = std::max(worstErr, abs(int(q.avError)));
         if (sec % 5 == 0 || secs <= 12 || getenv("DETAIL")) printf("  %2ds co=%d images=%u jetees=%u total=%.1f/%.1f ms decod=%.1f rtt=%.1f son=%.1f ms ecart=%.1f ms figes=%u manques son=%u | encod=%.1f ms %.1f Mbit/s cible %d resent=%llu etat=%d %s\n", sec, x.connected, q.shown, q.dropped, q.totalP50 / 10., q.totalP99 / 10., q.decodeP50 / 10., q.rtt / 10., q.audioTotal / 10., q.avError / 10., q.stalls, q.underruns, x.encodeMs, x.mbps, x.kbps, (unsigned long long)x.resent, q.state, x.error.c_str());
+        if (getenv("CACHEE") && sec == 10) { WNDCLASSW w{}; w.lpfnWndProc = DefWindowProcW; w.lpszClassName = L"EssaiCache"; RegisterClassW(&w); ShowWindow(CreateWindowExW(WS_EX_NOACTIVATE, w.lpszClassName, L"Essai", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, nullptr, nullptr, nullptr, nullptr), SW_SHOWMINNOACTIVE); if (!strcmp(getenv("CACHEE"), "avant")) sharpTimer(false); printf("  fenetre reduite\n"); }
+        if (getenv("CACHEE") && sec == 40) { sharpTimer(); printf("  exemption active\n"); }
         if (getenv("RAFALE")) e.simExtra = sec >= 2 && sec < 4 ? atoi(getenv("RAFALE")) : 0;   // pertes du démarrage, comme sur le vrai Wi-Fi
         if (getenv("DEFINITION") && sec == secs / 2) { printf("  definition changee en cours\n"); e.testSize(1280, 720); }
         if (getenv("SONCOUPE") && sec == atoi(getenv("SONCOUPE"))) { printf("  service son bloque 3 s, puis perdu\n"); r.testSound(getenv("SONDUREE") ? atoi(getenv("SONDUREE")) : 3000); }

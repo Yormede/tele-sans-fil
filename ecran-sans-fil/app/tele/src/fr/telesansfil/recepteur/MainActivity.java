@@ -32,7 +32,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private static native boolean start(Surface s, String dir, String name);
     private static native void stop();
     private static native void detach();
-    /** Pour débloquer l'image : 1 recréer la surface, 2 rouvrir l'appli. */
+    /** Pour débloquer l'image : 1 recréer la surface, 2 refaire la vue entière. */
     private static native int ask();
     private static native void journal(String dir);
     private static native void note(String s);
@@ -41,8 +41,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private static native void testBlock(int seconds, int heal);
     private static native void testSound(int ms);
     private static native void sound(int usage, int content, int bursts, int perf, int exclusive);
-    private static native void command(int c);   // 1 accepter, 2 refuser, 3 arrêter, 5 continuer sans son
-    /** connecté;association;code;PC;image;son;verrouillé;texte des mesures;affichage (0 bon, 1 relance, 2 bloqué);attente du départ commun;coupé sans avoir été arrêté;silence du PC en ms;son de la télé perdu depuis (ms);continue sans son */
+    private static native void command(int c);   // 1 accepter, 2 refuser, 3 arrêter, 5 continuer sans son, 11 à 13 touches transmises au PC, qui dessine le menu dans l'image : OK, Retour, son coupé, gauche, droite, haut, bas
+    /** connecté;association;code;PC;image;son;verrouillé;texte des mesures;affichage (0 bon, 1 relance, 2 bloqué);attente du départ commun;coupé sans avoir été arrêté;silence du PC en ms;son de la télé perdu depuis (ms);continue sans son;image qui défile */
     private static native String[] status();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -51,12 +51,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private static android.graphics.Bitmap last;   // dernière image, gardée pendant une coupure
     private static long lostAt;
     private boolean soundGone;   // plus de son depuis 5 s : OK continue sans lui
-    private static boolean copying, reopening;
+    private static boolean copying;
     private android.widget.ImageView still;
     private TextView banner;
     private static MainActivity owner;   // celle qui tient le récepteur
     private SurfaceView view;
-    private boolean running, details, connected;
+    private boolean running, flowing, watching, connected;
+    private long toldAt;
     private int pairing;
     private long backAt;
     private WifiManager.WifiLock lowLatency;
@@ -145,7 +146,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         getIntent().removeExtra("mesure_son");
         ui.removeCallbacks(leave);
         owner = this;
-        reopening = false;
         java.io.File dir = getExternalFilesDir(null);
         if (dir != null) journal(dir.getAbsolutePath());
         watchOver(getApplicationContext());
@@ -157,6 +157,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int he) {}
 
     @Override public void surfaceDestroyed(SurfaceHolder h) {
+        if (h != view.getHolder()) return;
         ui.removeCallbacks(refresh);
         if (owner != this) return;
         detach();
@@ -168,7 +169,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private final Runnable leave = () -> {
         if (owner != this) return;
         owner = null;
-        if (!reopening) { last = null; lostAt = 0; }
+        last = null;
+        lostAt = 0;
         stop();
         running = false;
         if (lowLatency != null) lowLatency.release();
@@ -182,15 +184,20 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         super.onDestroy();
     }
 
-    /** L'image est bloquée : nouvelle surface, ou appli recréée en entier. */
+    /** L'image est bloquée : nouvelle surface, ou vue refaite en entier. */
     private void unblock(int how) {
         if (how == 1) {
             view.setVisibility(View.GONE);
             ui.postDelayed(() -> view.setVisibility(View.VISIBLE), 150);
         } else if (how == 2) {
-            // Tant qu'on est visible : depuis l'arrière-plan, Android refuse de rouvrir une appli.
-            reopening = true;
-            startActivity(new android.content.Intent(this, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            // Tout l'affichage de la vidéo est refait sur place : l'appli ne se ferme jamais d'elle-même.
+            FrameLayout root = (FrameLayout) view.getParent();
+            root.removeView(view);
+            ui.postDelayed(() -> {
+                view = new SurfaceView(this);
+                view.getHolder().addCallback(this);
+                root.addView(view, 0, new FrameLayout.LayoutParams(-1, -1));
+            }, 400);
         }
     }
 
@@ -260,6 +267,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         connected = s[0].equals("1");
         pairing = Integer.parseInt(s[1]);
         boolean image = s[4].equals("1");
+        watching = connected && image;
+        flowing = connected && image && s[14].equals("1");
         boolean stuck = connected && s[8].equals("2");
         boolean waiting = connected && image && s[9].equals("1");
         boolean lost = s[10].equals("1"), silent = connected && image && Integer.parseInt(s[11]) > 1000;
@@ -277,13 +286,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         int mute = Integer.parseInt(s[12]);
         boolean without = s[13].equals("1");
         soundGone = !cut && mute > 5000 && !without;
-        if (!cut && !silent && (mute > 700 || without)) {
+        if (!cut && !silent && flowing && (mute > 700 || without)) {   // jamais rien par-dessus une vidéo qui défile
+            if (System.currentTimeMillis() - toldAt > 5000) { toldAt = System.currentTimeMillis(); command(13); }
+        } else if (!cut && !silent && (mute > 700 || without)) {
             banner.setVisibility(View.VISIBLE);
             put(banner, without ? "Sans son. Il reviendra tout seul." : soundGone ? "Le son de la télé ne revient pas.      OK : continuer sans son      Retour, deux fois : arrêter" : "Son de la télé coupé, reprise en cours…");
         }
         if (cut && !stuck) { home.setVisibility(View.GONE); stats.setVisibility(View.GONE); return; }
         home.setVisibility(connected && image && !stuck && !waiting ? View.GONE : View.VISIBLE);
-        stats.setVisibility(connected && (details || s[4].equals("0")) ? View.VISIBLE : View.GONE);
+        stats.setVisibility(connected && !image ? View.VISIBLE : View.GONE);
         put(stats, s[7]);
         code.setVisibility(!connected && pairing == 2 ? View.VISIBLE : View.GONE);
         if (stuck) {
@@ -348,16 +359,25 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
 
     @Override public boolean onKeyDown(int k, KeyEvent e) {
-        boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_BUTTON_A;
+        boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
         if (ok && e.getRepeatCount() == 0) {
-            if (!connected && pairing == 2) command(1); else if (soundGone) command(5); else details = !details;
+            if (!connected && pairing == 2) command(1); else if (soundGone && !flowing) command(5); else if (watching) command(11);
+            backAt = 0;
+            return true;
+        }
+        int way = k == KeyEvent.KEYCODE_DPAD_LEFT ? 14 : k == KeyEvent.KEYCODE_DPAD_RIGHT ? 15 : k == KeyEvent.KEYCODE_DPAD_UP ? 16 : k == KeyEvent.KEYCODE_DPAD_DOWN ? 17 : 0;
+        if (way != 0 && watching) {
+            if (e.getRepeatCount() % 3 == 0) command(way);
+            backAt = 0;
             return true;
         }
         if (k == KeyEvent.KEYCODE_BACK) {
             if (!connected && pairing == 2) { command(2); return true; }
             if (connected || lostAt != 0) {
                 long now = System.currentTimeMillis();
-                if (now - backAt < 2500) { command(3); last = null; }
+                if (now - backAt < (watching ? 1200 : 2500))   // devant une vidéo, Retour ouvre et ferme aussi le menu
+                    { command(3); last = null; }
+                else if (watching) command(12);
                 else android.widget.Toast.makeText(this, "Appuie encore sur Retour pour arrêter", android.widget.Toast.LENGTH_SHORT).show();
                 backAt = now;
                 return true;

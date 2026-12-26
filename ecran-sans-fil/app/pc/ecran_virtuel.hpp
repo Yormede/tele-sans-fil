@@ -36,6 +36,7 @@ public:
             w_ = w; hz_ = hz0_ = hz; hh_ = h; place(w, h, hz);
             // À la première utilisation, Windows peut encore détacher l'écran juste après : on attend qu'il soit stable.
             for (int i = 0, ok = 0; i < 80 && ok < 15; ++i) { Sleep(100); if (attached()) ++ok; else { ok = 0; place(w, h, hz); } }
+            if (h >= 2160) scale(name_, 200);
         } catch (...) { close(); throw; }
     }
     bool attached() const { DISPLAY_DEVICEW d{sizeof d}; for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &d, 0); ++i) if (name_ == d.DeviceName) return (d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0; return false; }
@@ -46,6 +47,25 @@ public:
         open(w_, hh_, hz0_);
     }
     void resize(int w, int h) { if (h_ != INVALID_HANDLE_VALUE) place(w_ = w, hh_ = h, hz_); }
+    // Échelle de cet écran seulement, et seulement s'il est encore à l'échelle conseillée par Windows : un choix de l'utilisateur est gardé.
+    // Windows n'a pas de fonction documentée pour cela ; ce sont les types -3 et -4 de DisplayConfig, ceux de la page Paramètres.
+    static bool scale(const std::wstring& dev, int percent, int* before = nullptr) {
+        UINT32 np = 0, nm = 0; if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm)) return false;
+        std::vector<DISPLAYCONFIG_PATH_INFO> p(np); std::vector<DISPLAYCONFIG_MODE_INFO> m(nm); if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p.data(), &nm, m.data(), nullptr)) return false;
+        static const int steps[] = {100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500};
+        for (UINT32 i = 0; i < np; ++i) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME n{}; n.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof n, p[i].sourceInfo.adapterId, p[i].sourceInfo.id};
+            if (DisplayConfigGetDeviceInfo(&n.header) || dev != n.viewGdiDeviceName) continue;
+            struct { DISPLAYCONFIG_DEVICE_INFO_HEADER header; int32_t lo, cur, hi; } g{}; g.header = {DISPLAYCONFIG_DEVICE_INFO_TYPE(-3), sizeof g, n.header.adapterId, n.header.id};
+            if (DisplayConfigGetDeviceInfo(&g.header)) return false;
+            const int now = g.cur - g.lo; if (before) *before = now >= 0 && now < 12 ? steps[now] : 0;
+            int want = 0; while (want < 11 && steps[want] < percent) ++want;
+            const int rel = want + g.lo; if (g.cur != 0 || rel == 0 || rel > g.hi) return g.cur == 0 && rel == 0;
+            struct { DISPLAYCONFIG_DEVICE_INFO_HEADER header; int32_t rel; } s{}; s.header = {DISPLAYCONFIG_DEVICE_INFO_TYPE(-4), sizeof s, n.header.adapterId, n.header.id}; s.rel = rel;
+            return DisplayConfigSetDeviceInfo(&s.header) == ERROR_SUCCESS;
+        }
+        return false;
+    }
     void testSleep(bool q) { quiet_ = q; }   // essais : ne plus donner signe de vie au pilote
     void close() {
         if (h_ == INVALID_HANDLE_VALUE) return;

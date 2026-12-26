@@ -41,3 +41,12 @@ OPENSSL=chemin/openssl CLE=chemin/tele.keystore sh construire-tele.sh
 - La vraie mise en veille du PC ou de la télé n'a pas été essayée.
 - Encodage essayé avec une puce AMD (AMF ou Media Foundation) et une carte NVIDIA (NVENC, y compris quand l'écran est branché sur une autre carte). Intel pas encore essayé.
 - Écrans pivotés non gérés.
+
+## Télécommande
+
+Pendant la diffusion, le menu est dessiné par le PC dans l'image envoyée : sur la télé d'essai, un élément affiché par-dessus une vidéo 4K bloquait tout l'affichage.
+
+- **OK** : lecture ou pause de la vidéo du PC.
+- **Gauche / Droite** : 10 secondes en arrière ou en avant.
+- **Retour** : menu (reprendre, son et image, volume, mesures, quitter).
+- **Retour deux fois de suite** : quitter ; la vidéo du PC est mise en pause.
