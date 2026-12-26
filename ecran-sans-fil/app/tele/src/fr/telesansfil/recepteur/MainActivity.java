@@ -31,14 +31,21 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private static native boolean start(Surface s, String dir, String name);
     private static native void stop();
+    private static native void detach();
+    /** Pour débloquer l'image : 1 recréer la surface, 2 rouvrir l'appli. */
+    private static native int ask();
+    private static native void measureSound();
+    private static native void testBlock(int seconds, int heal);
     private static native void sound(int usage, int content, int bursts, int perf, int exclusive);
     private static native void command(int c);   // 1 accepter, 2 refuser, 3 arrêter
-    /** connecté;association;code;PC;image;son;verrouillé;texte des mesures;appareil prêt */
+    /** connecté;association;code;PC;image;son;verrouillé;texte des mesures;affichage (0 bon, 1 relance, 2 bloqué);attente du départ commun */
     private static native String[] status();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout home;
     private TextView title, text, code, hint, stats;
+    private static MainActivity owner;   // celle qui tient le récepteur
+    private SurfaceView view;
     private boolean running, details, connected;
     private int pairing;
     private long backAt;
@@ -50,9 +57,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
-        SurfaceView v = new SurfaceView(this);
-        v.getHolder().addCallback(this);
-        root.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        view = new SurfaceView(this);
+        view.getHolder().addCallback(this);
+        root.addView(view, new FrameLayout.LayoutParams(-1, -1));
 
         home = new LinearLayout(this);
         home.setOrientation(LinearLayout.VERTICAL);
@@ -109,7 +116,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (multicast != null) multicast.acquire();
         int[] o = getIntent().getIntArrayExtra("son");
         if (o != null && o.length == 5) sound(o[0], o[1], o[2], o[3], o[4]);
-        if (getIntent().getBooleanExtra("mesure_son", false)) new Thread(MainActivity::measureTracks).start();
+        int[] t = getIntent().getIntArrayExtra("bloque");
+        if (t != null && t.length == 2) { testBlock(t[0], t[1]); getIntent().removeExtra("bloque"); }
+        if (getIntent().getBooleanExtra("mesure_son", false)) new Thread(() -> { measureSound(); measureTracks(); android.util.Log.i("EcranSansFil", "mesure du son : fini"); }).start();
+        getIntent().removeExtra("mesure_son");
+        ui.removeCallbacks(leave);
+        owner = this;
         running = start(h.getSurface(), getFilesDir().getAbsolutePath(), name == null ? "Télé" : name);
         ui.removeCallbacks(refresh);
         ui.post(refresh);
@@ -119,10 +131,38 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     @Override public void surfaceDestroyed(SurfaceHolder h) {
         ui.removeCallbacks(refresh);
+        if (owner != this) return;
+        detach();
+        // Simple passage (surface recréée, autre écran un instant) : on garde la liaison 3 s avant de quitter pour de bon.
+        ui.removeCallbacks(leave);
+        if (isFinishing()) leave.run(); else ui.postDelayed(leave, 3000);
+    }
+
+    private final Runnable leave = () -> {
+        if (owner != this) return;
+        owner = null;
         stop();
         running = false;
         if (lowLatency != null) lowLatency.release();
         if (multicast != null) multicast.release();
+    };
+
+    @Override protected void onDestroy() {
+        ui.removeCallbacks(refresh);
+        ui.removeCallbacks(leave);
+        leave.run();
+        super.onDestroy();
+    }
+
+    /** L'image est bloquée : nouvelle surface, ou appli recréée en entier. */
+    private void unblock(int how) {
+        if (how == 1) {
+            view.setVisibility(View.GONE);
+            ui.postDelayed(() -> view.setVisibility(View.VISIBLE), 150);
+        } else if (how == 2) {
+            // Tant qu'on est visible : depuis l'arrière-plan, Android refuse de rouvrir une appli.
+            startActivity(new android.content.Intent(this, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
+        }
     }
 
     private final Runnable refresh = new Runnable() {
@@ -143,15 +183,26 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             put(hint, "");
             return;
         }
+        unblock(ask());
         String[] s = status();
         connected = s[0].equals("1");
         pairing = Integer.parseInt(s[1]);
         boolean image = s[4].equals("1");
-        home.setVisibility(connected && image ? View.GONE : View.VISIBLE);
+        boolean stuck = connected && s[8].equals("2");
+        boolean waiting = connected && image && s[9].equals("1");
+        home.setVisibility(connected && image && !stuck && !waiting ? View.GONE : View.VISIBLE);
         stats.setVisibility(connected && (details || s[4].equals("0")) ? View.VISIBLE : View.GONE);
         put(stats, s[7]);
         code.setVisibility(!connected && pairing == 2 ? View.VISIBLE : View.GONE);
-        if (connected) {
+        if (stuck) {
+            put(title, "L'image reste bloquée");
+            put(text, "La télé reçoit le PC mais n'affiche plus rien. Appuie sur Accueil, puis rouvre l'appli.");
+            put(hint, "");
+        } else if (waiting) {
+            put(title, "Connexion au PC");
+            put(text, "Le son et l'image se calent ensemble, quelques secondes…");
+            put(hint, "");
+        } else if (connected) {
             put(title, "Haut-parleur du PC");
             put(text, s[5].equals("1") ? "Le son du PC sort sur cette télé." : "Connexion en cours…");
             put(hint, "Retour, deux fois : arrêter");

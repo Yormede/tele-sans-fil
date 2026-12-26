@@ -6,6 +6,7 @@ La télé devient un deuxième écran, une copie de l'écran ou un haut-parleur 
 - `pc` : capture, encodage matériel par AMF, NVENC ou Media Foundation (le plus rapide est choisi), son par WASAPI, interface.
 - `tele` : décodage par MediaCodec, son par AAudio, écran d'accueil.
 - `tests` : essais avec pertes de paquets, coupures et télé simulée.
+- `essai-suite.sh`, `repete.sh` : essais muets sur une vraie télé, par adb.
 
 ## Sécurité
 
@@ -30,7 +31,9 @@ OPENSSL=chemin/openssl CLE=chemin/tele.keystore sh construire-tele.sh
 - Essayé sur une seule télé Google TV (Android 14). Le retard du son y est d'environ 115 ms, ce qui fixe le minimum du mode verrouillé.
 - Le débit est complété jusqu'à 60 Mbit/s pendant la diffusion : à faible débit, le Wi-Fi de cette télé se figeait près de 100 ms par seconde. Réglage `fillKbps` dans `pc/moteur.hpp`, 0 pour le couper.
 - Une heure en continu en 3840x2160 à 60 images/s sur la télé, mode rapide : connexion tenue, 38 ms de la capture à l'affichage prévu par Android (sans la dalle), 140 images sautées sur environ 215 900, toutes pendant deux coupures brèves du réseau.
-- Mode verrouillé : 230 à 320 ms au départ, puis le retard baisse lentement. Pas encore essayé une heure sur la télé.
-- Si l'image reste figée à l'ouverture, revenir à l'accueil de la télé puis rouvrir l'appli : vu une fois, juste après un redémarrage de l'accueil.
+- Mode verrouillé : environ 210 ms au départ en 3840x2160, puis 160 ms après 35 s. Pas encore essayé une heure sur la télé.
+- Image figée : l'appli relance seule le décodeur, puis la surface, puis se recrée en entier. Avec un blocage provoqué, l'image revient en 1 à 5 s.
+- Un gel d'environ 11 s a été vu une fois à l'ouverture, sans cause trouvée. Il s'est terminé seul. 28 démarrages de suite ensuite, aucun figé.
+- La vraie mise en veille du PC ou de la télé n'a pas été essayée.
 - Encodage essayé avec une puce AMD (AMF ou Media Foundation) et une carte NVIDIA (NVENC, y compris quand l'écran est branché sur une autre carte). Intel pas encore essayé.
 - Écrans pivotés non gérés.

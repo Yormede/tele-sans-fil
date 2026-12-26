@@ -145,6 +145,10 @@ int main() {
     { Synchronizer s(Mode::Fast); Step st; for (uint64_t i = 0; i < 3; ++i) s.frameReady({i, int64_t(i) * 16667, 0}); s.poll(777, st);
       check("mode rapide : derniere image tout de suite", st.count == 3 && st.frames[0].verdict == Verdict::Drop && st.frames[1].verdict == Verdict::Drop && st.frames[2].verdict == Verdict::ShowAt && st.frames[2].id == 2 && st.frames[2].atUs == 777); }
     { Synchronizer s; bool all = true; for (uint64_t i = 0; i < 64; ++i) all = all && s.frameReady({i, int64_t(i), 0}); check("file pleine signalee", all && !s.frameReady({64, 64, 0})); }
+    { World w; w.cfg.fresh = true; w.aFrom = 5000; w.aTo = 5600; w.run(20000); check("reprise fraiche : pas de retard garde", w.good() && w.pauses == 1 && w.starts == 2 && std::fabs(w.resSum / double(w.resN) - 250000) < 25000); w.print(); }
+    { World w; w.cfg.fresh = true; w.cfg.speedGain = 0.15e-6; w.jitter = 60; w.run(60000); check("correction rapide avec gigue 60 ms", w.good() && !w.pauses); w.print(); }
+    { Synchronizer s; Step st; s.frameReady({7, 0, 0}); int shown = 0, dropped = 0; for (int64_t t = 0; t < 2000000; t += 5000) { s.audioUntil(900000, 900000 + t); s.videoUntil(900000 + t); s.poll(t, st); for (int i = 0; i < st.count; ++i) (st.frames[i].verdict == Verdict::ShowAt ? shown : dropped)++; if (st.count) s.frameDecoded(7, t); }
+      check("image immobile plus ancienne que le depart : affichee", shown >= 1 && dropped == 0); }
     clocks();
     std::printf("%d reussis, %d echoues\n", ok, ko);
     return ko != 0;

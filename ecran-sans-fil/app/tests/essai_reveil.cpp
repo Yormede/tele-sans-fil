@@ -1,0 +1,4 @@
+// L'écran virtuel disparaît (comme après une veille du PC : le pilote le retire faute de nouvelles) : ensure() doit en remettre un.
+#include "../pc/ecran_virtuel.hpp"
+#include <cstdio>
+int main() try { VirtualDisplay v; v.open(1920, 1080, 60); printf("cree : %d\n", v.attached()); v.testSleep(true); int i = 0; for (; i < 300 && v.attached(); ++i) Sleep(100); printf("retire par le pilote apres %.1f s : %d\n", i / 10., !v.attached()); v.testSleep(false); const DWORD t = GetTickCount(); v.ensure(); const bool ok = v.attached(); printf("remis en %lu ms : %d\n", GetTickCount() - t, ok); v.resize(2560, 1440); DEVMODEW m{}; m.dmSize = sizeof m; EnumDisplaySettingsW(v.device().c_str(), ENUM_CURRENT_SETTINGS, &m); printf("redimensionne : %lux%lu\n", m.dmPelsWidth, m.dmPelsHeight); v.close(); return !ok; } catch (const std::exception& e) { printf("ECHEC %s\n", e.what()); return 1; }

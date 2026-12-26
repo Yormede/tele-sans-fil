@@ -42,7 +42,7 @@ private:
         }
     }
     int64_t head() const { return nextUs_ + int64_t(fill_) * 1000000 / 48000; }   // heure du prochain échantillon attendu
-    void silenceTo(int64_t us) { while (head() + 5000 <= us) add0(tvson::kBlock); }
+    void silenceTo(int64_t us) { if (us - head() > 3000000) nextUs_ += us - head(); while (head() + 5000 <= us) add0(tvson::kBlock); }
     void add0(int n) { while (n-- > 0) push(0, 0, false); }
     void add(const int16_t* p, int n, int64_t at) {
         const int64_t d = at - head();

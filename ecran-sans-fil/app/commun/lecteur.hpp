@@ -48,6 +48,9 @@ public:
 
     // ---- fil de contrôle (External) ----
     void play(bool on) { play_.store(on, std::memory_order_release); }
+    // Réserve voulue en mode Speaker, modifiable à chaud (fil réseau).
+    void setTarget(double ms) { target_.store(ms * kRate / 1000.0, std::memory_order_relaxed); }
+    double targetMs() const { return target_.load(std::memory_order_relaxed) * 1000.0 / kRate; }
     void speed(double s) { speed_.store(s, std::memory_order_relaxed); }
     // À appeler en pause : saute au premier échantillon daté de captureUs ou plus.
     void skipTo(int64_t captureUs) { skip_.store(captureUs, std::memory_order_release); }
@@ -113,19 +116,19 @@ private:
         if (!positioned_) { pos_ = double(readFrame()); positioned_ = true; }
         const int64_t end = int64_t(end_.load(std::memory_order_acquire)) * kBlock;
         const double reserve = double(end) - pos_;
-        double v = 1.0; bool on;
+        double v = 1.0; bool on; const double target = target_.load(std::memory_order_relaxed);
         if (drive_ == Drive::External) { on = play_.load(std::memory_order_acquire); v = speed_.load(std::memory_order_relaxed); }
         else {
-            if (!running_ && end > 0 && reserve >= target_) {
+            if (!running_ && end > 0 && reserve >= target) {
                 // Au départ, ne garder que la réserve voulue : la latence reste celle demandée.
-                if (reserve > target_ + kBlock) { pos_ = double(end) - target_; }
+                if (reserve > target + kBlock) { pos_ = double(end) - target; }
                 running_ = true; filtered_ = double(end) - pos_;
             }
             on = running_;
             if (on) {
                 filtered_ += (reserve - filtered_) * n / (2.0 * kRate);
-                if (filtered_ - target_ > 0.045 * kRate && reserve - target_ > 0.045 * kRate) { pos_ = double(end) - target_; filtered_ = target_; gain_ = 0; }   // trop en retard : recaler d'un coup
-                double d = (filtered_ - target_) / kRate * 0.1;
+                if (filtered_ - target > 0.045 * kRate && reserve - target > 0.045 * kRate) { pos_ = double(end) - target; filtered_ = target; gain_ = 0; }   // trop en retard : recaler d'un coup
+                double d = (filtered_ - target) / kRate * 0.1;
                 d = d > 0.005 ? 0.005 : d < -0.005 ? -0.005 : d;
                 v = (d < 0.0002 && d > -0.0002) ? 1.0 : 1 + d;
             }
@@ -178,7 +181,7 @@ private:
     // fil réseau
     bool started_ = false, any_ = false; uint32_t next_ = 0, newest_ = 0;
     // rappel audio
-    const Drive drive_; const double target_;
+    const Drive drive_; std::atomic<double> target_;
     double pos_ = 0, filtered_ = 0; bool running_ = false, positioned_ = false; float gain_ = 0, last_[kChannels]{};
 };
 }  // namespace tvson

@@ -44,6 +44,8 @@ struct Config {
     int64_t decodeStallUs = 100000;   // décodage en retard de plus : arrêt commun du son et de l'image
     int64_t offsetUs = 0;             // réglage fin : positif = image plus tardive
     double maxSpeedDelta = 0.005;     // correction de vitesse contre la dérive
+    double speedGain = 0.05e-6;       // correction par µs d'écart avec la réserve voulue
+    bool fresh = false;               // au départ et à la reprise, sauter ce qui s'est accumulé en trop
     bool valid() const {
         return lowWaterUs >= drainUs && drainUs >= 0 && targetUs > lowWaterUs && maxUs >= targetUs && startLatencyUs >= 0
             && decodeLeadUs >= 0 && periodUs > 0 && pollUs >= 0 && rescheduleUs > 0 && decodeStallUs > 0
@@ -76,7 +78,7 @@ public:
     // false : file pleine, l'image n'est pas prise et l'appelant doit la libérer.
     bool frameReady(const FrameReady& f) {
         videoUntil(f.captureUs);
-        if (n_ + m_ >= kFrames) return false;
+        if (n_ + m_ >= kFrames) { refused_ = f.captureUs; return false; }
         insert(f);
         return true;
     }
@@ -171,7 +173,7 @@ private:
         const int64_t a = audioEnd_ - p, v = videoEnd_ + c_.offsetUs - p;
         return a < v ? a : v;
     }
-    int64_t dueOf(const FrameReady& f) const { return f.captureUs + c_.offsetUs; }
+    int64_t dueOf(const FrameReady& f) const { const int64_t d = f.captureUs + c_.offsetUs; return d > floor_ ? d : floor_; }
     int64_t localOf(int64_t due) const { return anchorLocal_ + int64_t(double(due - anchorPts_) / speed_); }
     // Retard de la plus ancienne image programmée et non décodée ; négatif s'il n'y en a pas.
     int64_t overdueBy(int64_t nowUs) const {
@@ -207,7 +209,7 @@ private:
         const int64_t need = c_.decodeLeadUs + c_.periodUs, wait = startLatency_ > need ? startLatency_ : need;
         const int64_t enough = c_.targetUs > wait ? c_.targetUs - wait : 0;
         if (r < enough || r <= 0) return;
-        if (r > c_.maxUs) skipTo(frozen_ + r - enough, nowUs, s);
+        if (r > c_.maxUs || (c_.fresh && r > enough + 10000)) skipTo(frozen_ + r - enough, nowUs, s);
         anchorPts_ = frozen_;
         anchorLocal_ = startLocal_ = nowUs + wait;
         frozen_ = INT64_MAX;
@@ -223,7 +225,7 @@ private:
     void adjust(int64_t r, int64_t nowUs, Step& s) {
         const double dt = lastPoll_ == kNone ? 0 : double(nowUs - lastPoll_) / 2e6;
         filtered_ += (double(r) - filtered_) * (dt < 1 ? dt : 1);
-        double d = (filtered_ - double(c_.targetUs)) * 0.05e-6;
+        double d = (filtered_ - double(c_.targetUs)) * c_.speedGain;
         if (d > c_.maxSpeedDelta) d = c_.maxSpeedDelta;
         if (d < -c_.maxSpeedDelta) d = -c_.maxSpeedDelta;
         const double diff = 1 + d - speed_;
@@ -259,7 +261,11 @@ private:
     void program(int64_t nowUs, Step& s) {
         while (n_ > 0) {
             const int64_t due = dueOf(q_[0]);
-            if (due < floor_) { say(s, Verdict::Drop, pop(), nowUs); continue; }
+            // Après un saut, seule la dernière image d'avant le saut compte encore : elle reste à l'écran jusqu'à la suivante.
+            if (q_[0].captureUs + c_.offsetUs < floor_) {
+                if ((n_ > 1 && dueOf(q_[1]) <= floor_) || refused_ > q_[0].captureUs) { say(s, Verdict::Drop, pop(), nowUs); continue; }
+                if (n_ == 1 && state_ != State::Playing) return;   // une plus récente peut encore arriver
+            }
             if (due > frozen_) return;
             const int64_t at = localOf(due);
             if (at > nowUs + c_.decodeLeadUs + c_.periodUs + c_.pollUs) return;
@@ -281,7 +287,7 @@ private:
     int n_ = 0, m_ = 0;
     Counters k_;
     int64_t audioFirst_ = kNone, videoFirst_ = kNone, audioEnd_ = kNone, videoEnd_ = kNone;
-    int64_t anchorPts_ = 0, anchorLocal_ = 0, startLocal_ = 0, frozen_ = INT64_MAX, floor_ = kNone, lastPoll_ = kNone;
+    int64_t anchorPts_ = 0, anchorLocal_ = 0, startLocal_ = 0, frozen_ = INT64_MAX, floor_ = kNone, lastPoll_ = kNone, refused_ = kNone;
     int64_t startLatency_ = 0;
     double speed_ = 1.0, filtered_ = 0;
     bool learned_ = false, armed_ = false, configRejected_ = false;

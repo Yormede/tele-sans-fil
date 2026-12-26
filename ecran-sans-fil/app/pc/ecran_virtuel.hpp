@@ -26,20 +26,27 @@ public:
         if (index_ < 0) { CloseHandle(h_); h_ = INVALID_HANDLE_VALUE; throw std::runtime_error("Le pilote refuse de créer un écran"); }
         control(0x0022a00c);
         run_ = true;
-        alive_ = std::thread([this] { while (run_) { control(0x0022a00c); Sleep(40); } });
+        alive_ = std::thread([this] { while (run_) { if (!quiet_) control(0x0022a00c); Sleep(40); } });
         try {
             for (int i = 0; i < 100 && name_.empty(); ++i) {   // Windows met un moment à l'annoncer
                 Sleep(100);
                 for (const auto& d : devices()) if (std::find(before.begin(), before.end(), d) == before.end()) name_ = d;
             }
             if (name_.empty()) throw std::runtime_error("L'écran virtuel n'apparaît pas dans Windows");
-            w_ = w; hz_ = hz; hh_ = h; place(w, h, hz);
+            w_ = w; hz_ = hz0_ = hz; hh_ = h; place(w, h, hz);
             // À la première utilisation, Windows peut encore détacher l'écran juste après : on attend qu'il soit stable.
             for (int i = 0, ok = 0; i < 80 && ok < 15; ++i) { Sleep(100); if (attached()) ++ok; else { ok = 0; place(w, h, hz); } }
         } catch (...) { close(); throw; }
     }
     bool attached() const { DISPLAY_DEVICEW d{sizeof d}; for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &d, 0); ++i) if (name_ == d.DeviceName) return (d.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0; return false; }
-    void ensure() { if (h_ != INVALID_HANDLE_VALUE && !attached()) place(w_, hh_, hz_); }   // détaché entre-temps (Win+P, veille) : on le remet
+    // Détaché entre-temps (Win+P) : on le remet. Retiré par le pilote (veille du PC) : on en crée un autre.
+    void ensure() {
+        if (!hz0_) return;
+        if (h_ != INVALID_HANDLE_VALUE) { const auto d = devices(); if (std::find(d.begin(), d.end(), name_) != d.end()) { if (!attached()) place(w_, hh_, hz_); return; } }
+        open(w_, hh_, hz0_);
+    }
+    void resize(int w, int h) { if (h_ != INVALID_HANDLE_VALUE) place(w_ = w, hh_ = h, hz_); }
+    void testSleep(bool q) { quiet_ = q; }   // essais : ne plus donner signe de vie au pilote
     void close() {
         if (h_ == INVALID_HANDLE_VALUE) return;
         run_ = false; if (alive_.joinable()) alive_.join();
@@ -94,5 +101,5 @@ private:
         for (int i = 0; i < 50; ++i) { Sleep(100); if (EnumDisplaySettingsExW(name_.c_str(), ENUM_CURRENT_SETTINGS, &p, 0) && int(p.dmPelsWidth) == w && int(p.dmPelsHeight) == h) return; }
         throw std::runtime_error("L'écran virtuel n'a pas pris le mode demandé");
     }
-    HANDLE h_ = INVALID_HANDLE_VALUE; int index_ = -1, w_ = 0, hh_ = 0, hz_ = 60; std::atomic<bool> run_{false}; std::thread alive_; std::wstring name_;
+    std::atomic<bool> quiet_{false}; HANDLE h_ = INVALID_HANDLE_VALUE; int index_ = -1, w_ = 0, hh_ = 0, hz_ = 60, hz0_ = 0; std::atomic<bool> run_{false}; std::thread alive_; std::wstring name_;
 };

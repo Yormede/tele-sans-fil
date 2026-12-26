@@ -13,11 +13,11 @@ devant() { a shell dumpsys activity activities | grep -m1 topResumedActivity | g
 releve() { a shell "dumpsys meminfo $P | grep -E 'TOTAL PSS' ; dumpsys thermalservice | grep -m1 'Thermal Status'; top -b -n1 -o PID,%CPU,ARGS | grep -m1 $P" 2>/dev/null; }
 case "$1" in
 preparer) libre; a shell dumpsys activity activities | grep -m1 topResumedActivity > build/tele-avant.txt; cat build/tele-avant.txt; a install -r build/ecran-sans-fil.apk || exit 1; libre; a shell am start -n $P/.MainActivity $EXTRA; sleep 3; devant && echo "appli ouverte" ;;
-ouvrir) libre; a shell am force-stop $P; a shell am start -n $P/.MainActivity $EXTRA > /dev/null; sleep 6; devant || exit 1 ;;
+ouvrir) libre; a shell am force-stop $P; sleep 2; a shell am start -n $P/.MainActivity $EXTRA > /dev/null; sleep 6; devant || exit 1 ;;
 associer) devant || exit 1; rm -f build/code-essai; ./build/essai_tele2.exe associer "$TELE" build/code-essai & sleep 4
   a shell uiautomator dump /data/local/tmp/ecran-sf.xml > /dev/null; C=$(a shell cat /data/local/tmp/ecran-sf.xml | grep -oE 'text="[0-9]{6}"' | grep -oE '[0-9]{6}'); a shell rm -f /data/local/tmp/ecran-sf.xml
   [ -n "$C" ] || { echo "code non lu"; kill %1; exit 1; }; echo "$C" > build/code-t; mv build/code-t build/code-essai; sleep 2; appui 23; wait; rm -f build/code-essai; [ -s build/cle-essai ] ;;
-series) rm -f build/essai-tele.csv; "$ADB" -s "$TELE:5555" logcat -T 1 -s EcranSansFil:V AndroidRuntime:E < /dev/null > build/journal-tele.txt & L=$!; while read -r n m t k s c; do libre; devant || { echo "l'appli n'est plus au premier plan : arrêt"; exit 1; }; echo "== $n ($m $t, $k kbit/s)"; ./build/essai_tele2.exe "$TELE" "$n" "$m" "$t" "$k" "$s" $c < /dev/null & E=$!
+series) rm -f build/essai-tele.csv; "$ADB" -s "$TELE:5555" logcat -T 1 -s EcranSansFil:V AndroidRuntime:E < /dev/null > build/journal-tele.txt & L=$!; while read -r n m t k s c; do libre; devant || { echo "l'appli n'est plus au premier plan : arrêt"; kill $L; exit 1; }; echo "== $n ($m $t, $k kbit/s)"; ./build/essai_tele2.exe "$TELE" "$n" "$m" "$t" "$k" "$s" $c < /dev/null & E=$!
   ( sleep $((s - 6)); N=$(a shell dumpsys SurfaceFlinger --list | grep "SurfaceView.*$P" | grep BLAST | grep -v Background | head -1 | tr -d '\r' | sed 's/^RequestedLayerState{//; s/ parentId.*//'); a shell "dumpsys SurfaceFlinger --latency '$N'" | python -c "
 import sys
 v=[list(map(int,l.split())) for l in sys.stdin if len(l.split())==3]
@@ -29,6 +29,6 @@ print('  affichage : %d images, demande vers affichage mediane %.1f p95 %.1f p99
   while kill -0 $E 2>/dev/null; do sleep 4; if touche 8000 || lecture; then echo "Quelqu’un reprend la télé : arrêt"; kill $E; a shell am force-stop $P; kill $L; exit 1; fi; done; releve; sleep 2; done <<L
 ${SERIES:-1080p-rapide rapide 1920x1080 35000 40}
 L
-  kill $L; cut -c1-19,47- build/journal-tele.txt | grep -vE 'beginning' | cut -c1-330 | tail -${LIGNES:-60} ;;
+  kill $L; [ -n "$SANS_JOURNAL" ] || cut -c1-19,47- build/journal-tele.txt | grep -vE 'beginning' | cut -c1-330 | tail -${LIGNES:-60} ;;
 nettoyer) a shell am force-stop $P; appui 3; echo "télé rendue sur l'accueil ; l'appli reste installée" ;;
 esac

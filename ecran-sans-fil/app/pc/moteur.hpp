@@ -7,12 +7,14 @@
 #include "../commun/udp.hpp"
 #include <memory>
 
-struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 0, offsetMs = 0; double simLoss = 0; bool nvidia = true, pattern = false, ramp = true, phase = true; int fillKbps = 60000, fillSize = 1300; };
-struct EngineStatus { bool running = false, connected = false; std::string text, error, encoder, gpu; int kbps = 0; double encodeMs = 0, mbps = 0; tvson::Report tv; uint64_t sent = 0, resent = 0, frames = 0; std::string pairError; int pairing = 0; };
+struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 0, offsetMs = 0; double simLoss = 0; bool nvidia = true, pattern = false, ramp = true, phase = true; int rampMs = 1500; int fillKbps = 60000, fillSize = 1300; };
+struct EngineStatus { bool running = false, connected = false; std::string text, error, encoder, gpu; int kbps = 0; double encodeMs = 0, mbps = 0; tvson::Report tv; uint64_t sent = 0, resent = 0, frames = 0; std::string pairError; int pairing = 0; bool away = false; };
 
 class Engine {
 public:
     std::atomic<bool> muteVideo{false};   // essais : le son part seul
+    std::atomic<int> simExtra{0};   // essais : pertes ajoutées, en pour mille
+    void testSize(int w, int h) { newW_ = w; newH_ = h; remake_ = true; }   // essais : change la définition en cours
     std::atomic<bool> simCut{false};   // essais : coupure du réseau simulée ici, sans toucher à la télé
     ~Engine() { stop(); }
 
@@ -63,7 +65,7 @@ private:
         closesocket(s); return v;
     }
     bool connectTo(const std::string& ip, uint16_t port) { return tvson::peerOf(ip, port, tv_) && tvson::isLocal(tv_) && udp_.open(0); }
-    tvson::Secure::Send tx() { return [this](const uint8_t* d, size_t n) { if (simCut || (set_.simLoss > 0 && double(rand()) / RAND_MAX < set_.simLoss)) return; udp_.send(tv_, d, n); }; }
+    tvson::Secure::Send tx() { return [this](const uint8_t* d, size_t n) { if (simCut || (simExtra > 0 && rand() % 1000 < simExtra) || (set_.simLoss > 0 && double(rand()) / RAND_MAX < set_.simLoss)) return; udp_.send(tv_, d, n); }; }
     void say(const tvson::Bytes& b) { std::lock_guard<std::mutex> l(lm_); link_.sec.send(b, tx()); }
     void startNet() { run_ = true; net_ = std::thread([this] { netLoop(); }); }
     tvson::StreamConfig base() { tvson::StreamConfig c; c.video = set_.kind != Settings::Speaker; c.audio = set_.sound || !c.video; c.locked = set_.locked; c.fps = uint16_t(set_.fps); c.volume = uint16_t(set_.volume); c.reserveMs = uint16_t(set_.reserveMs); c.offsetMs = int16_t(set_.offsetMs); return c; }
@@ -81,9 +83,10 @@ private:
                 if (t - retry > 250000) { retry = t; link_.retry(tx()); if (link_.sec.up() && !heard_) link_.repeatAuth(tx()); }
                 if (streaming_ && link_.sec.up() && t - link_.sec.lastRxUs() > 2500000 && t - reconnect > 2500000) { reconnect = t; heard_ = false; link_.connect(psk_, tx()); }
                 up = link_.sec.up() && heard_; }
-            if (up && !up_) { upAt_ = t + kWait; ready_ = false; if (set_.ramp) { kbps_ = std::max(6000, set_.kbps * 2 / 5); lastRise_ = t; } keyWanted_ = true; tvGen_ = 0; cfgAt = 0; lastNack_ = lastSent_ = 0; }
-            if (up != up_) { up_ = up; std::lock_guard<std::mutex> l(sm_); st_.connected = up; st_.text = up ? "Connecté" : "Connexion perdue, nouvel essai…"; }
-            if (up) { std::lock_guard<std::mutex> l(cm_); if (cfg_.gen && tvGen_ != cfg_.gen && t - cfgAt > 100000) { cfgAt = t; say(tvson::encode(cfg_)); } }
+            if (up && !up_) { upAt_ = t + kWait; ready_ = told_ = warm_ = false; linkAt_ = t; if (set_.ramp) { kbps_ = std::max(6000, set_.kbps * 2 / 5); lastRise_ = t; } keyWanted_ = true; tvGen_ = 0; cfgAt = 0; lastNack_ = lastSent_ = 0; }
+            if (up) st_away_ = false;
+            if (up != up_) { up_ = up; std::lock_guard<std::mutex> l(sm_); st_.connected = up; st_.away = st_away_; st_.text = up ? "Connecté" : st_away_ ? "L'appli de la télé est fermée ou la télé est en veille. Reprise dès son retour." : "Connexion perdue, nouvel essai…"; }
+            if (up) { std::lock_guard<std::mutex> l(cm_); if (cfg_.gen && tvGen_ != cfg_.gen && t - cfgAt > 100000) { cfgAt = t; if (!told_) { told_ = true; warm_ = t - linkAt_ > set_.rampMs; } say(tvson::encode(cfg_)); } }
         }
     }
     // Le Wi-Fi de certaines télés s'endort près de 100 ms à chaque seconde quand le débit est faible.
@@ -91,7 +94,7 @@ private:
     void fill() {
         const int64_t t = nowUs(); if (t - fillAt_ < 2000) return;
         uint64_t sent; { std::lock_guard<std::mutex> l(lm_); sent = link_.sec.stats().bytes; } if (sent < fillSent_) { fillSent_ = sent; fillDue_ = 0; }
-        const int plancher = set_.ramp ? int(std::min<int64_t>(set_.fillKbps, t - upAt_ < 0 ? 2000 : 15000 + (t - upAt_) * 30 / 1000)) : set_.fillKbps;   // montée en 1,5 s
+        const int plancher = set_.ramp ? int(std::min<int64_t>(set_.fillKbps, !ready_ ? (told_ ? 2000 : 15000 + (t - linkAt_) * 45 / std::max(1, set_.rampMs)) : warm_ ? set_.fillKbps : 15000 + (t - upAt_) * 45 / std::max(1, set_.rampMs))) : set_.fillKbps;   // montée progressive dès la liaison ; presque rien pendant que la télé ouvre son décodeur, car elle ne lit plus le réseau
         fillDue_ += double(std::min<int64_t>(t - fillAt_, 20000)) * plancher / 8000 - double(sent - fillSent_); fillAt_ = t; fillSent_ = sent;
         const double burst = set_.fillKbps * 20 / 8.0;
         fillDue_ = std::max(-burst * 2, std::min(fillDue_, burst));
@@ -106,7 +109,7 @@ private:
             while (r.n >= 4 && credit_ > 0) { link_.sec.resend(r.get<uint32_t>(), tx()); credit_ -= 1400; } }
         else if (p[0] == tvson::kKeyRequest) keyWanted_ = true;
         else if (p[0] == tvson::kReport) { tvson::Report x; if (tvson::decode(r, x)) { tvGen_ = x.gen; if (x.gen && !ready_) { ready_ = true; upAt_ = nowUs(); } if (fast()) shift_ += x.shiftUs; if (fast() && x.periodNs > 15000000 && x.periodNs < 18000000) tvPeriodNs_ = x.periodNs; adapt(x); } }
-        else if (p[0] == tvson::kByeTv) { std::lock_guard<std::mutex> l(sm_); st_.error = "Arrêté depuis la télé"; byTv = true; }
+        else if (p[0] == tvson::kByeTv) { if (r.n && r.get<uint8_t>() == 1) { st_away_ = true; heard_ = false; } else { std::lock_guard<std::mutex> l(sm_); st_.error = "Arrêté depuis la télé"; byTv = true; } }
     }
     void adapt(const tvson::Report& x) {
         uint64_t sent, resent; { std::lock_guard<std::mutex> l(lm_); sent = link_.sec.stats().sent; resent = link_.sec.stats().resent; }
@@ -121,11 +124,12 @@ private:
     bool fast() const { return set_.phase && !set_.locked; }   // envoi calé sur l'affichage de la télé
     void videoLoop() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); timeBeginPeriod(1);
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);   // pas de veille automatique pendant qu'on regarde
         { VirtualDisplay vd; try {
             if (set_.kind == Settings::Extend) for (int hz : {fast() ? 240 : 60, fast() ? 120 : 60, 60}) try { vd.open(set_.w, set_.h, hz); break; } catch (const std::exception&) { if (hz == 60) throw; }   // plus l'écran virtuel est rapide, plus l'image prise est récente
-            while (streaming_) { try { vd.ensure(); session(vd.device()); } catch (const std::exception& e) { fail(e.what()); } for (int i = 0; i < 30 && streaming_; ++i) Sleep(10); }   // verrouillage, changement de mode, UAC : on reprend
+            while (streaming_) { if (remake_.exchange(false) && newW_) { set_.w = newW_; set_.h = newH_; if (set_.kind == Settings::Extend) vd.resize(set_.w, set_.h); } try { vd.ensure(); session(vd.device()); } catch (const std::exception& e) { fail(e.what()); } for (int i = 0; i < 30 && streaming_; ++i) Sleep(10); }   // verrouillage, changement de mode, UAC : on reprend
         } catch (const std::exception& e) { fail(e.what()); } }
-        timeEndPeriod(1); CoUninitialize();
+        SetThreadExecutionState(ES_CONTINUOUS); timeEndPeriod(1); CoUninitialize();
     }
     void session(std::wstring dev) {
         if (dev.empty() && !set_.pattern) for (auto& s : screens()) if (s.primary) dev = s.device;
@@ -146,7 +150,7 @@ private:
         while (streaming_) {
             int64_t t = nowUs(), c = 0; const UINT ms = UINT(std::max<int64_t>(0, std::min<int64_t>(period, pending ? due - t : period)) / 1000);
             if (fast() && !set_.pattern && !pending && any && due - t > 3500) { Sleep(DWORD((due - t - 2500) / 1000)); continue; }   // Windows garde la dernière image pour nous : inutile de copier les intermédiaires
-            auto g = Capture::Got::Same; if (set_.pattern) { if (!up_ || (set_.ramp && nowUs() - upAt_ < 400000)) { Sleep(5); due = nowUs(); exact = double(due); continue; } while (nowUs() < due) Sleep(1); cap.paint(drawn++); c = nowUs(); g = Capture::Got::New; } else g = cap.next(ms, c); if (g == Capture::Got::Lost || enc.failed()) break;
+            auto g = Capture::Got::Same; if (set_.pattern) { if (!up_ || (set_.ramp && nowUs() - upAt_ < 400000)) { Sleep(5); due = nowUs(); exact = double(due); continue; } while (nowUs() < due) Sleep(1); cap.paint(drawn++); c = nowUs(); g = Capture::Got::New; } else g = cap.next(ms, c); if (g == Capture::Got::Lost || enc.failed() || remake_) break;
             if (g == Capture::Got::New) { pending = any = true; stamp = c; refine = 12; }
             t = nowUs(); if (!any || !up_ || (set_.ramp && t - upAt_ < 400000)) continue;   // la liaison s'échauffe avant la première image
             if (rate != kbps_) { rate = kbps_; enc.bitrate(rate); }
@@ -167,5 +171,6 @@ public:
     std::atomic<bool> byTv{false};
 private:
     Settings set_; tvson::Udp udp_; tvson::Peer tv_; tvson::PcLink link_; tvson::Key psk_{}; std::mutex lm_, sm_, cm_; EngineStatus st_; tvson::StreamConfig cfg_; SoundCapture sound_; std::thread net_, video_;
-    std::atomic<bool> run_{false}, streaming_{false}, up_{false}, keyWanted_{false}, heard_{false}; std::atomic<int> kbps_{0}, shift_{0}; std::atomic<uint32_t> tvPeriodNs_{0}; std::atomic<uint32_t> tvGen_{0}, frameId_{0}; uint32_t gen_ = 0; uint64_t lastSent_ = 0, lastNack_ = 0, fillSent_ = 0; int64_t fillAt_ = 0, creditAt_ = 0; std::atomic<int64_t> upAt_{0}; std::atomic<bool> ready_{false}; static constexpr int64_t kWait = 3000000; double fillDue_ = 0, credit_ = 0; int bad_ = 0; int64_t lastDrop_ = 0, lastRise_ = 0, lastKey_ = 0;
+    std::atomic<bool> st_away_{false}, remake_{false}; std::atomic<int> newW_{0}, newH_{0};
+    std::atomic<bool> run_{false}, streaming_{false}, up_{false}, keyWanted_{false}, heard_{false}; std::atomic<int> kbps_{0}, shift_{0}; std::atomic<uint32_t> tvPeriodNs_{0}; std::atomic<uint32_t> tvGen_{0}, frameId_{0}; uint32_t gen_ = 0; uint64_t lastSent_ = 0, lastNack_ = 0, fillSent_ = 0; int64_t fillAt_ = 0, creditAt_ = 0; std::atomic<int64_t> upAt_{0}; std::atomic<bool> ready_{false}; bool told_ = false, warm_ = false; int64_t linkAt_ = 0; static constexpr int64_t kWait = 3000000; double fillDue_ = 0, credit_ = 0; int bad_ = 0; int64_t lastDrop_ = 0, lastRise_ = 0, lastKey_ = 0;
 };

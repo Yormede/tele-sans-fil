@@ -71,7 +71,11 @@ static void tick() {
     }
     if (!on) return;
     if (engine.byTv) { halt(L"Arrêté depuis la télé."); return; }
-    const EngineStatus s = engine.status(); std::wstring i = wide(s.text); if (!s.error.empty()) i += L"  " + wide(s.error); set(kInfo, i);
+    const EngineStatus s = engine.status();
+    // Télé absente : le son du PC revient après 3 s, et tout s'arrête après 2 min (compté hors veille du PC).
+    static int gone = 0; static bool heardHere = false; gone = s.connected ? 0 : gone + 1; if (checked(kMute)) { if (gone == 10) { mute.off(); heardHere = true; } else if (s.connected && heardHere) { heardHere = false; mute.on(); } }
+    if (gone > 400) { gone = 0; halt(L"La télé ne répond plus depuis 2 minutes : arrêté."); return; }
+    std::wstring i = wide(s.text); if (!s.error.empty()) i += L"  " + wide(s.error); if (s.connected && s.tv.blocked) i = s.tv.blocked == 1 ? L"La télé relance son affichage…" : L"L'image reste bloquée sur la télé. Appuie sur Accueil sur la télécommande, puis rouvre l'appli."; set(kInfo, i);
     const auto& r = s.tv; wchar_t b[900]; const bool sp = checked(kSpeak);
     if (!s.connected) { set(kStats, L""); return; }
     if (sp) swprintf_s(b, L"Son : %.0f ms de latence, %u coupure(s)\r\nRéseau : %.1f ms aller-retour, %u paquets perdus, %u récupérés", r.audioTotal / 10., r.underruns, r.rtt / 10., r.missing, r.recovered);

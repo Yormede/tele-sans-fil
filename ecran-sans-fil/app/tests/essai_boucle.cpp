@@ -16,7 +16,7 @@ int main(int c, char** v) try {
     const uint16_t port = uint16_t(48000 + GetCurrentProcessId() % 1000);
     std::atomic<bool> tone{getenv("SON") != nullptr}; std::thread wh; if (tone) wh = std::thread([&] { whisper(tone); });
     FakeDecoder d; FakeAudio a; Receiver r(d, a); r.link.name = "Télé simulée"; if (!r.open(port, true)) return 3; const char* out = getenv("FLUX"); if (out) fopen_s(&d.f, out, "wb");
-    std::atomic<bool> run{true}; std::thread tv([&] { while (run) r.step(nowUs, 1); });
+    std::atomic<bool> run{true}; std::thread tv([&] { while (run) { r.step(nowUs, 1); if (const auto k = r.takeAsk()) { printf("  demande a l'ecran : %s\n", k == Receiver::NewSurface ? "nouvelle surface" : "reouverture"); r.detach(); Sleep(k == Receiver::NewSurface ? 150 : 1200); r.attach(); } } });
     Engine e; e.pairStart("127.0.0.1", "PC", port); bool done = false;
     for (int i = 0; i < 100 && !done; ++i) { Sleep(50); if (e.pairing() == PcLink::Pairing::Code && r.status().pairing == 2) { const bool same = e.expectedCodeForTests() == r.status().code; printf("codes identiques : %d\n", same); e.pairCode(r.status().code); r.userAccept(); } done = e.pairing() == PcLink::Pairing::Done; }
     if (!done) { printf("ECHEC association\n"); run = false; tv.join(); return 1; }
@@ -24,12 +24,14 @@ int main(int c, char** v) try {
     while (nowUs() - t0 < secs * 1000000ll) {
         Sleep(1000); const int sec = int((nowUs() - t0) / 1000000); const auto x = e.status(); const Report& q = x.tv; worst = std::max<uint32_t>(worst, q.totalP99); if (sec > 3) worstErr = std::max(worstErr, abs(int(q.avError)));
         if (sec % 5 == 0 || secs <= 12) printf("  %2ds co=%d images=%u jetees=%u total=%.1f/%.1f ms decod=%.1f rtt=%.1f son=%.1f ms ecart=%.1f ms figes=%u manques son=%u | encod=%.1f ms %.1f Mbit/s cible %d resent=%llu etat=%d %s\n", sec, x.connected, q.shown, q.dropped, q.totalP50 / 10., q.totalP99 / 10., q.decodeP50 / 10., q.rtt / 10., q.audioTotal / 10., q.avError / 10., q.stalls, q.underruns, x.encodeMs, x.mbps, x.kbps, (unsigned long long)x.resent, q.state, x.error.c_str());
+        if (getenv("RAFALE")) e.simExtra = sec >= 2 && sec < 4 ? atoi(getenv("RAFALE")) : 0;   // pertes du démarrage, comme sur le vrai Wi-Fi
+        if (getenv("DEFINITION") && sec == secs / 2) { printf("  definition changee en cours\n"); e.testSize(1280, 720); }
         if (getenv("RETARD")) e.muteVideo = sec < atoi(getenv("RETARD"));
         if (cut && !cutDone && sec >= (getenv("COUPURE") ? atoi(getenv("COUPURE")) : secs / 2)) { cutDone = true; printf("  coupure simulee de 6 s\n"); e.simCut = true; Sleep(6000); e.simCut = false; }
     }
     tone = false; if (wh.joinable()) wh.join();
     const auto x = e.status(); e.stop(); Sleep(300); run = false; tv.join(); a.close(); if (d.f) fclose(d.f);
-    printf("encodeur %s sur %s ; affichees %d, ordre %d, tampons tenus max %d, son plein %lld, silence %lld, ecart max %.1f ms, connecte a la fin %d, reprises forcees %d\n", x.encoder.c_str(), x.gpu.c_str(), d.shows, d.ordered, d.maxHeld, a.loud, a.quiet, worstErr / 10., x.connected, r.restarts_);
+    printf("encodeur %s sur %s ; affichees %d, ordre %d, tampons tenus max %d, son plein %lld, silence %lld, ecart max %.1f ms, connecte a la fin %d, reprises forcees %d, relances de l'affichage %d\n", x.encoder.c_str(), x.gpu.c_str(), d.shows, d.ordered, d.maxHeld, a.loud, a.quiet, worstErr / 10., x.connected, r.restarts_, r.unblocks_);
     if (d.waits.size() > 600) { std::vector<int64_t> w(d.waits.begin() + 450, d.waits.end()); std::sort(w.begin(), w.end()); printf("attente avant la releve de l'ecran simule, apres calage : mediane %.1f ms, p99 %.1f ms\n", double(w[w.size() / 2]) / 1000, double(w[w.size() * 99 / 100]) / 1000); }
     return x.connected && d.ordered ? 0 : 1;
 } catch (const std::exception& e) { printf("ECHEC : %s\n", e.what()); return 1; }
