@@ -1,6 +1,7 @@
 // Appli PC : une fenêtre simple. Tout le travail est fait par Engine, sur ses propres fils.
-#include "moteur.hpp"
+#include "journal_pc.hpp"
 #include "muet.hpp"
+#include "secours.hpp"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -15,7 +16,7 @@
 #pragma comment(lib, "shell32")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-enum Id { kIp = 100, kFindB, kPairB, kCode, kCodeB, kExtend, kMirror, kSpeak, kLocked, kFast, kQuality, kVolume, kOffset, kMute, kGo, kStats, kInfo, kTvLabel };
+enum Id { kIp = 100, kFindB, kPairB, kCode, kCodeB, kExtend, kMirror, kSpeak, kLocked, kFast, kQuality, kVolume, kOffset, kMute, kGo, kStats, kInfo, kTvLabel, kLevel };
 static HWND win, c[128]; static HFONT font, bold, big; static Engine engine; static LocalMute mute; static bool on = false, pairing = false; static UINT dpi = 96; static std::map<std::string, tvson::Key> keys; static std::string pairIp;
 struct Quality { const wchar_t* name; int w, h, kbps; };
 static const Quality q[] = {{L"4K, 60 Mbit/s", 3840, 2160, 60000}, {L"4K légère, 35 Mbit/s", 3840, 2160, 35000}, {L"1440p, 40 Mbit/s", 2560, 1440, 40000}, {L"1080p, 25 Mbit/s", 1920, 1080, 25000}};
@@ -41,10 +42,10 @@ static void saveKeys() {
     DATA_BLOB in{DWORD(s.size()), reinterpret_cast<BYTE*>(s.data())}, out{}; if (!CryptProtectData(&in, L"EcranSansFil", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return;
     const std::wstring p = folder() + L"\\associations"; { std::ofstream f(p + L".tmp", std::ios::binary); f.write(reinterpret_cast<char*>(out.pbData), out.cbData); } MoveFileExW((p + L".tmp").c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING); LocalFree(out.pbData);
 }
-static void saveSettings() { std::ofstream f(folder() + L"\\reglages.txt"); f << text(kIp) << '\n' << (checked(kExtend) ? 0 : checked(kMirror) ? 1 : 2) << ' ' << checked(kLocked) << ' ' << SendMessageW(c[kQuality], CB_GETCURSEL, 0, 0) << ' ' << slider(kVolume) << ' ' << slider(kOffset) << ' ' << checked(kMute); }
+static void saveSettings() { std::ofstream f(folder() + L"\\reglages.txt"); f << text(kIp) << '\n' << (checked(kExtend) ? 0 : checked(kMirror) ? 1 : 2) << ' ' << checked(kLocked) << ' ' << SendMessageW(c[kQuality], CB_GETCURSEL, 0, 0) << ' ' << slider(kVolume) << ' ' << slider(kOffset) << ' ' << checked(kMute) << ' ' << checked(kLevel); }
 static void loadSettings() {
-    std::ifstream f(folder() + L"\\reglages.txt"); std::string ip; int k = 0, l = 1, qi = 0, v = 20, o = 0, m = 0; std::getline(f, ip); if (ip.empty() && !keys.empty()) ip = keys.begin()->first; f >> k >> l >> qi >> v >> o >> m;
-    SetWindowTextW(c[kIp], wide(ip).c_str()); CheckRadioButton(win, kExtend, kSpeak, kExtend + std::clamp(k, 0, 2)); CheckRadioButton(win, kLocked, kFast, l ? kLocked : kFast); SendMessageW(c[kQuality], CB_SETCURSEL, WPARAM(std::clamp(qi, 0, 3)), 0); SendMessageW(c[kVolume], TBM_SETPOS, TRUE, std::clamp(v, 0, 100)); SendMessageW(c[kOffset], TBM_SETPOS, TRUE, std::clamp(o, -100, 100)); SendMessageW(c[kMute], BM_SETCHECK, WPARAM(m ? BST_CHECKED : BST_UNCHECKED), 0);
+    std::ifstream f(folder() + L"\\reglages.txt"); std::string ip; int k = 0, l = 1, qi = 0, v = 80, o = 0, m = 0, e = 1; std::getline(f, ip); if (ip.empty() && !keys.empty()) ip = keys.begin()->first; f >> k >> l >> qi >> v >> o >> m; if (!(f >> e)) e = 1;
+    SetWindowTextW(c[kIp], wide(ip).c_str()); CheckRadioButton(win, kExtend, kSpeak, kExtend + std::clamp(k, 0, 2)); CheckRadioButton(win, kLocked, kFast, l ? kLocked : kFast); SendMessageW(c[kQuality], CB_SETCURSEL, WPARAM(std::clamp(qi, 0, 3)), 0); SendMessageW(c[kVolume], TBM_SETPOS, TRUE, std::clamp(v, 0, 100)); SendMessageW(c[kOffset], TBM_SETPOS, TRUE, std::clamp(o, -100, 100)); SendMessageW(c[kMute], BM_SETCHECK, WPARAM(m ? BST_CHECKED : BST_UNCHECKED), 0); SendMessageW(c[kLevel], BM_SETCHECK, WPARAM(e ? BST_CHECKED : BST_UNCHECKED), 0);
 }
 static void layout() {
     const bool paired = keys.count(text(kIp)) != 0; for (int i : {int(kCode), int(kCodeB)}) ShowWindow(c[i], pairing ? SW_SHOW : SW_HIDE);
@@ -52,13 +53,14 @@ static void layout() {
     EnableWindow(c[kGo], on || (paired && !pairing)); set(kGo, on ? L"Arrêter" : L"Démarrer"); set(kPairB, pairing ? L"Annuler" : paired ? L"Associer à nouveau" : L"Associer");
     const bool sp = checked(kSpeak); if (sp) { EnableWindow(c[kQuality], FALSE); EnableWindow(c[kLocked], FALSE); EnableWindow(c[kFast], FALSE); } EnableWindow(c[kOffset], !sp && checked(kLocked));
 }
-static void halt(const wchar_t* why) { mute.off(); engine.stop(); on = pairing = false; set(kInfo, why); set(kStats, L""); layout(); }
+static Rescue rescue; static tvson::Journal journal;   // détruit avant le moteur
+static void halt(const wchar_t* why) { rescue.off(); mute.off(); engine.stop(); on = pairing = false; set(kInfo, why); set(kStats, L""); layout(); }
 static void go() {
     if (on) { halt(L"Arrêté."); return; }
     const std::string ip = text(kIp); if (!keys.count(ip)) return;
-    Settings s; s.kind = checked(kExtend) ? Settings::Extend : checked(kMirror) ? Settings::Mirror : Settings::Speaker; s.locked = checked(kLocked); const Quality& x = q[std::clamp<LRESULT>(SendMessageW(c[kQuality], CB_GETCURSEL, 0, 0), 0, 3)]; s.w = x.w; s.h = x.h; s.kbps = x.kbps; s.volume = slider(kVolume); s.offsetMs = slider(kOffset);
+    Settings s; s.kind = checked(kExtend) ? Settings::Extend : checked(kMirror) ? Settings::Mirror : Settings::Speaker; s.locked = checked(kLocked); const Quality& x = q[std::clamp<LRESULT>(SendMessageW(c[kQuality], CB_GETCURSEL, 0, 0), 0, 3)]; s.w = x.w; s.h = x.h; s.kbps = x.kbps; s.volume = slider(kVolume); s.offsetMs = slider(kOffset); s.level = checked(kLevel);
     if (s.kind == Settings::Extend && !VirtualDisplay::installed()) { set(kInfo, L"Le deuxième écran a besoin du pilote Parsec Virtual Display, qui n'est pas installé. Le mode Copie marche sans lui."); return; }
-    try { engine.byTv = false; engine.start(ip, keys[ip], s); on = true; if (checked(kMute)) mute.on(); saveSettings(); } catch (const std::exception& e) { set(kInfo, wide(e.what())); } layout();
+    try { engine.byTv = false; engine.start(ip, keys[ip], s); on = true; rescue.on(); if (checked(kMute)) mute.on(); saveSettings(); } catch (const std::exception& e) { set(kInfo, wide(e.what())); } layout();
 }
 static void tick() {
     if (pairing) {
@@ -72,13 +74,13 @@ static void tick() {
     if (!on) return;
     if (engine.byTv) { halt(L"Arrêté depuis la télé."); return; }
     const EngineStatus s = engine.status();
-    // Télé absente : le son du PC revient après 3 s, et tout s'arrête après 2 min (compté hors veille du PC).
+    // Télé absente : le son du PC revient après 3 s, et on réessaie sans fin. Seul l'utilisateur arrête la diffusion.
     static int gone = 0; static bool heardHere = false; gone = s.connected ? 0 : gone + 1; if (checked(kMute)) { if (gone == 10) { mute.off(); heardHere = true; } else if (s.connected && heardHere) { heardHere = false; mute.on(); } }
-    if (gone > 400) { gone = 0; halt(L"La télé ne répond plus depuis 2 minutes : arrêté."); return; }
-    std::wstring i = wide(s.text); if (!s.error.empty()) i += L"  " + wide(s.error); if (s.connected && s.tv.blocked) i = s.tv.blocked == 1 ? L"La télé relance son affichage…" : L"L'image reste bloquée sur la télé. Appuie sur Accueil sur la télécommande, puis rouvre l'appli."; set(kInfo, i);
+    std::wstring i = wide(s.text); if (gone > 400 && !s.away) i = L"La télé ne répond plus. Je continue d'essayer ; clique sur Arrêter pour abandonner."; if (!s.error.empty()) i += L"  " + wide(s.error); if (s.connected && s.tv.blocked) i = s.tv.blocked == 1 ? L"La télé relance son affichage…" : L"L'image reste bloquée sur la télé. Appuie sur Accueil sur la télécommande, puis rouvre l'appli."; set(kInfo, i);
     const auto& r = s.tv; wchar_t b[900]; const bool sp = checked(kSpeak);
     if (!s.connected) { set(kStats, L""); return; }
     if (sp) swprintf_s(b, L"Son : %.0f ms de latence, %u coupure(s)\r\nRéseau : %.1f ms aller-retour, %u paquets perdus, %u récupérés", r.audioTotal / 10., r.underruns, r.rtt / 10., r.missing, r.recovered);
+    else if (!r.totalP50) swprintf_s(b, L"Image immobile : pas de retard à mesurer\r\nSon : %.0f ms\r\nRéseau : %.1f ms aller-retour, %u paquets perdus, %u récupérés\r\n%s, %s", r.audioTotal / 10., r.rtt / 10., r.missing, r.recovered, wide(s.encoder).c_str(), wide(s.gpu).c_str());
     else swprintf_s(b, L"Image : %.0f ms de latence, %.0f ms au pire (p99)\r\nSon : %.0f ms, écart avec l'image : %.0f ms\r\nEncodage : %.1f ms, décodage : %.1f ms\r\nDébit : %.0f Mbit/s sur %.0f visés\r\nRéseau : %.1f ms aller-retour, %u paquets perdus, %u récupérés\r\n%u images affichées, %u jetées, %u arrêts communs\r\n%s, %s", r.totalP50 / 10., r.totalP99 / 10., r.audioTotal / 10., r.avError / 10., s.encodeMs, r.decodeP50 / 10., s.mbps, s.kbps / 1000., r.rtt / 10., r.missing, r.recovered, r.shown, r.dropped, r.stalls, wide(s.encoder).c_str(), wide(s.gpu).c_str());
     set(kStats, b);
 }
@@ -95,16 +97,16 @@ static void create() {
     make(l++, L"STATIC", L"Qualité", 0, 20, 235, 90, 20, bold); make(kQuality, L"COMBOBOX", L"", tab | CBS_DROPDOWNLIST | WS_VSCROLL, 170, 232, 270, 200); for (auto& x : q) SendMessageW(c[kQuality], CB_ADDSTRING, 0, LPARAM(x.name));
     make(l++, L"STATIC", L"Volume sur la télé", 0, 20, 270, 145, 20, bold); make(kVolume, TRACKBAR_CLASSW, L"", tab | TBS_NOTICKS, 165, 266, 280, 28); SendMessageW(c[kVolume], TBM_SETRANGE, TRUE, MAKELPARAM(0, 100));
     make(l++, L"STATIC", L"Décalage image", 0, 20, 302, 145, 20, bold); make(kOffset, TRACKBAR_CLASSW, L"", tab | TBS_NOTICKS, 165, 298, 280, 28); SendMessageW(c[kOffset], TBM_SETRANGEMIN, FALSE, -100); SendMessageW(c[kOffset], TBM_SETRANGEMAX, TRUE, 100);
-    make(kMute, L"BUTTON", L"Couper le son du PC pendant la diffusion", tab | BS_AUTOCHECKBOX, 20, 332, 420, 24); make(kGo, L"BUTTON", L"Démarrer", tab | BS_DEFPUSHBUTTON, 20, 368, 420, 42, big); make(kInfo, L"STATIC", L"", 0, 20, 422, 420, 40); make(kStats, L"STATIC", L"", 0, 20, 466, 420, 140);
+    make(kMute, L"BUTTON", L"Couper le son du PC pendant la diffusion", tab | BS_AUTOCHECKBOX, 20, 332, 420, 24); make(kLevel, L"BUTTON", L"Même niveau que YouTube (remonte les sons trop faibles)", tab | BS_AUTOCHECKBOX, 20, 358, 420, 24); make(kGo, L"BUTTON", L"Démarrer", tab | BS_DEFPUSHBUTTON, 20, 394, 420, 42, big); make(kInfo, L"STATIC", L"", 0, 20, 448, 420, 40); make(kStats, L"STATIC", L"", 0, 20, 492, 420, 140);
     loadKeys(); loadSettings(); layout(); set(kInfo, keys.count(text(kIp)) ? L"Prêt." : L"Ouvre l'appli sur la télé, clique sur Chercher, puis sur Associer.");
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_CREATE: win = h; create(); SetTimer(h, 1, 300, nullptr); return 0;
+    case WM_CREATE: win = h; create(); journal.start(std::filesystem::path(folder()) / "journal", [t = std::make_shared<PcTrace>()] { return t->line(engine.status()); }); SetTimer(h, 1, 300, nullptr); return 0;
     case WM_TIMER: tick(); return 0;
-    case WM_HSCROLL: if (on) engine.live(slider(kVolume), slider(kOffset)); return 0;
+    case WM_HSCROLL: if (on) engine.live(slider(kVolume), slider(kOffset)); saveSettings(); return 0;
     case WM_CTLCOLORSTATIC: SetBkMode(HDC(w), TRANSPARENT); return LRESULT(GetSysColorBrush(COLOR_WINDOW));
-    case WM_COMMAND: switch (LOWORD(w)) {
+    case WM_COMMAND: switch (LOWORD(w)) { case kLevel: engine.level(checked(kLevel)); saveSettings(); break;
         case kGo: case IDOK: if (pairing) { SendMessageW(h, WM_COMMAND, kCodeB, 0); break; } if (IsWindowEnabled(c[kGo])) go(); break;
         case kFindB: { set(kInfo, L"Recherche sur le réseau…"); UpdateWindow(h); const auto v = Engine::find(1500, {text(kIp)}); if (v.empty()) set(kInfo, L"Aucune télé trouvée. Ouvre l'appli sur la télé et tape l'adresse qu'elle affiche."); else { SetWindowTextW(c[kIp], wide(v[0].ip).c_str()); set(kInfo, L"Trouvée : " + wide(v[0].name) + (v.size() > 1 ? L" (et d'autres)" : L"")); } layout(); break; }
         case kPairB: if (pairing) { halt(L"Association annulée."); break; } { wchar_t n[64]; DWORD k = 64; GetComputerNameW(n, &k); pairIp = text(kIp); pairing = engine.pairStart(pairIp, utf8(n)); SetWindowTextW(c[kCode], L""); EnableWindow(c[kCodeB], TRUE); layout(); if (!pairing) set(kInfo, L"Cette adresse n'est pas celle d'un appareil de ton réseau local."); else SetFocus(c[kCode]); } break;
@@ -120,11 +122,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, LPWSTR, int nShow) {
     int n = 0; wchar_t** a = CommandLineToArgvW(GetCommandLineW(), &n);
     if (n == 5 && !wcscmp(a[1], L"--garde")) return LocalMute::guardMain(DWORD(_wtoi(a[2])), HANDLE(uintptr_t(_wtoi64(a[3]))), a[4]);
+    if (n == 4 && !wcscmp(a[1], L"--secours")) return Rescue::guardMain(DWORD(_wtoi(a[2])), HANDLE(uintptr_t(_wtoi64(a[3]))));
     HANDLE one = CreateMutexW(nullptr, TRUE, L"Local\\EcranSansFil"); if (one && GetLastError() == ERROR_ALREADY_EXISTS) { if (HWND o = FindWindowW(L"EcranSansFil", nullptr)) { ShowWindow(o, SW_RESTORE); SetForegroundWindow(o); } return 0; }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); MFStartup(MF_VERSION); INITCOMMONCONTROLSEX ic{sizeof ic, ICC_BAR_CLASSES | ICC_STANDARD_CLASSES}; InitCommonControlsEx(&ic); dpi = GetDpiForSystem();
     WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.lpszClassName = L"EcranSansFil"; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW); wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION); RegisterClassW(&wc);
-    RECT r{0, 0, MulDiv(460, int(dpi), 96), MulDiv(620, int(dpi), 96)}; const DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX; AdjustWindowRectExForDpi(&r, st, FALSE, 0, dpi);
+    RECT r{0, 0, MulDiv(460, int(dpi), 96), MulDiv(646, int(dpi), 96)}; const DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX; AdjustWindowRectExForDpi(&r, st, FALSE, 0, dpi);
     HWND h = CreateWindowExW(0, L"EcranSansFil", L"Écran sans fil", st, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, hi, nullptr); ShowWindow(h, nShow);
+    if (n == 2 && !wcscmp(a[1], L"--reprendre")) go();   // après un plantage
     MSG m; while (GetMessageW(&m, nullptr, 0, 0) > 0) if (!IsDialogMessageW(h, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
     engine.stop(); MFShutdown(); return 0;
 }

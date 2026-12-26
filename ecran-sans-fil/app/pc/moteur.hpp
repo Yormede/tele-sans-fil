@@ -7,7 +7,7 @@
 #include "../commun/udp.hpp"
 #include <memory>
 
-struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 0, offsetMs = 0; double simLoss = 0; bool nvidia = true, pattern = false, ramp = true, phase = true; int rampMs = 1500; int fillKbps = 60000, fillSize = 1300; };
+struct Settings { enum Kind { Extend, Mirror, Speaker } kind = Extend; bool locked = true, sound = true; int w = 3840, h = 2160, fps = 60, kbps = 60000, volume = 100, reserveMs = 0, offsetMs = 0; double simLoss = 0; bool level = true, nvidia = true, pattern = false, ramp = true, phase = true; int rampMs = 1500; int fillKbps = 60000, fillSize = 1300; };
 struct EngineStatus { bool running = false, connected = false; std::string text, error, encoder, gpu; int kbps = 0; double encodeMs = 0, mbps = 0; tvson::Report tv; uint64_t sent = 0, resent = 0, frames = 0; std::string pairError; int pairing = 0; bool away = false; };
 
 class Engine {
@@ -47,8 +47,10 @@ public:
         streaming_ = true; startNet();
         if (s.kind != Settings::Speaker) video_ = std::thread([this] { videoLoop(); });
         else { std::lock_guard<std::mutex> l(cm_); cfg_ = base(); cfg_.gen = ++gen_; }
+        sound_.level.enabled = s.level;
         if (s.sound || s.kind == Settings::Speaker) sound_.start([this](const tvson::Block& b) { if (up_) say(tvson::audioMsg(b)); });
     }
+    void level(bool on) { sound_.level.enabled = on; }
     void live(int volume, int offsetMs) { std::lock_guard<std::mutex> l(cm_); set_.volume = volume; set_.offsetMs = offsetMs; if (cfg_.gen) { cfg_.volume = uint16_t(volume); cfg_.offsetMs = int16_t(offsetMs); cfg_.gen = ++gen_; } }
     void stop() {
         if (up_) for (int i = 0; i < 3; ++i) say(tvson::Bytes{tvson::kBye});

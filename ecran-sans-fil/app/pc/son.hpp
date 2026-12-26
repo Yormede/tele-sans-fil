@@ -2,6 +2,7 @@
 #pragma once
 #include "com.hpp"
 #include "../commun/lecteur.hpp"
+#include "../commun/niveau.hpp"
 #include <audioclient.h>
 #include <endpointvolume.h>
 #include <mmdeviceapi.h>
@@ -18,6 +19,7 @@ public:
     void start(Out o) { stop(); out_ = std::move(o); run_ = true; th_ = std::thread([this] { loop(); }); }
     void stop() { run_ = false; if (th_.joinable()) th_.join(); }
     bool capturing() const { return ok_; }
+    tvson::Leveler level;
 
 private:
     void loop() {
@@ -54,7 +56,7 @@ private:
     void push(int16_t l, int16_t r, bool real) {
         b_.pcm[2 * fill_] = l; b_.pcm[2 * fill_ + 1] = r; loud_ |= real && (l || r);
         if (++fill_ < tvson::kBlock) return;
-        b_.index = index_++; b_.captureUs = nextUs_; b_.silence = !loud_; out_(b_); fill_ = 0; loud_ = false; nextUs_ += tvson::kBlockUs;
+        b_.index = index_++; b_.captureUs = nextUs_; level.process(b_.pcm, tvson::kBlock); b_.silence = !loud_; out_(b_); fill_ = 0; loud_ = false; nextUs_ += tvson::kBlockUs;
     }
     Out out_; std::thread th_; std::atomic<bool> run_{false}, ok_{false}; tvson::Block b_; int fill_ = 0; bool loud_ = false; uint32_t index_ = 0; int64_t nextUs_ = 0;
 };

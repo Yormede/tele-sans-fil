@@ -23,9 +23,11 @@ int main(int c, char** v) try {
     const Key k = e.pairKey(); e.muteVideo = getenv("RETARD") != nullptr; e.start("127.0.0.1", k, s, port); if (getenv("RELANCE")) { Sleep(20000); e.stop(); Sleep(500); e.start("127.0.0.1", k, s, port); printf("  relance apres 20 s\n"); } const int64_t t0 = nowUs(); bool cutDone = false; uint32_t worst = 0; int worstErr = 0;
     while (nowUs() - t0 < secs * 1000000ll) {
         Sleep(1000); const int sec = int((nowUs() - t0) / 1000000); const auto x = e.status(); const Report& q = x.tv; worst = std::max<uint32_t>(worst, q.totalP99); if (sec > 3) worstErr = std::max(worstErr, abs(int(q.avError)));
-        if (sec % 5 == 0 || secs <= 12) printf("  %2ds co=%d images=%u jetees=%u total=%.1f/%.1f ms decod=%.1f rtt=%.1f son=%.1f ms ecart=%.1f ms figes=%u manques son=%u | encod=%.1f ms %.1f Mbit/s cible %d resent=%llu etat=%d %s\n", sec, x.connected, q.shown, q.dropped, q.totalP50 / 10., q.totalP99 / 10., q.decodeP50 / 10., q.rtt / 10., q.audioTotal / 10., q.avError / 10., q.stalls, q.underruns, x.encodeMs, x.mbps, x.kbps, (unsigned long long)x.resent, q.state, x.error.c_str());
+        if (sec % 5 == 0 || secs <= 12 || getenv("DETAIL")) printf("  %2ds co=%d images=%u jetees=%u total=%.1f/%.1f ms decod=%.1f rtt=%.1f son=%.1f ms ecart=%.1f ms figes=%u manques son=%u | encod=%.1f ms %.1f Mbit/s cible %d resent=%llu etat=%d %s\n", sec, x.connected, q.shown, q.dropped, q.totalP50 / 10., q.totalP99 / 10., q.decodeP50 / 10., q.rtt / 10., q.audioTotal / 10., q.avError / 10., q.stalls, q.underruns, x.encodeMs, x.mbps, x.kbps, (unsigned long long)x.resent, q.state, x.error.c_str());
         if (getenv("RAFALE")) e.simExtra = sec >= 2 && sec < 4 ? atoi(getenv("RAFALE")) : 0;   // pertes du démarrage, comme sur le vrai Wi-Fi
         if (getenv("DEFINITION") && sec == secs / 2) { printf("  definition changee en cours\n"); e.testSize(1280, 720); }
+        if (getenv("SONCOUPE") && sec == atoi(getenv("SONCOUPE"))) { printf("  service son bloque 3 s, puis perdu\n"); r.testSound(getenv("SONDUREE") ? atoi(getenv("SONDUREE")) : 3000); }
+        if (getenv("SANSSON") && sec == atoi(getenv("SANSSON"))) { printf("  continuer sans son\n"); r.userNoSound(); }
         if (getenv("RETARD")) e.muteVideo = sec < atoi(getenv("RETARD"));
         if (cut && !cutDone && sec >= (getenv("COUPURE") ? atoi(getenv("COUPURE")) : secs / 2)) { cutDone = true; printf("  coupure simulee de 6 s\n"); e.simCut = true; Sleep(6000); e.simCut = false; }
     }

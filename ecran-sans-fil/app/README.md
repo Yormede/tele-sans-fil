@@ -33,6 +33,10 @@ OPENSSL=chemin/openssl CLE=chemin/tele.keystore sh construire-tele.sh
 - Une heure en continu en 3840x2160 à 60 images/s sur la télé, mode rapide : connexion tenue, 38 ms de la capture à l'affichage prévu par Android (sans la dalle), 140 images sautées sur environ 215 900, toutes pendant deux coupures brèves du réseau.
 - Mode verrouillé : environ 210 ms au départ en 3840x2160, puis 160 ms après 35 s. Pas encore essayé une heure sur la télé.
 - Image figée : l'appli relance seule le décodeur, puis la surface, puis se recrée en entier. Avec un blocage provoqué, l'image revient en 1 à 5 s.
+- Coupure : la télé garde la dernière image avec « Reconnexion… » et le PC réessaie sans fin, jusqu'à un arrêt voulu. Essayé en simulation sur PC, pas encore sur une vraie télé.
+- Son de la télé perdu : en mode verrouillé, l'image s'arrête avec le son et les deux repartent ensemble ; en mode rapide, l'image continue. Essayé en simulation seulement.
+- « Même niveau que YouTube » vise un niveau moyen de -14 LUFS, avec un gain de -6 à +12 dB et un limiteur à -1 dBFS. Essayé sur des sons fabriqués.
+- Un journal local tourne des deux côtés (deux fichiers de 2 Mo au plus) : compteurs, retards, état du Wi-Fi. Il ne contient ni image ni son, et n'est envoyé nulle part.
 - Un gel d'environ 11 s a été vu une fois à l'ouverture, sans cause trouvée. Il s'est terminé seul. 28 démarrages de suite ensuite, aucun figé.
 - La vraie mise en veille du PC ou de la télé n'a pas été essayée.
 - Encodage essayé avec une puce AMD (AMF ou Media Foundation) et une carte NVIDIA (NVENC, y compris quand l'écran est branché sur une autre carte). Intel pas encore essayé.
