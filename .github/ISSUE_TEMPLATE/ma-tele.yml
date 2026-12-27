@@ -1,0 +1,43 @@
+name: Ma télé
+description: Dire si Écran sans fil, Zappette ou la régie fonctionne sur ton modèle de télé.
+labels: ["compatibilite"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci pour ton retour. Ne colle **aucune adresse IP**, **aucun nom de réseau Wi-Fi** et **aucune donnée personnelle**.
+  - type: input
+    id: modele
+    attributes:
+      label: Modèle de télé et version d'Android / Google TV
+      placeholder: "Ex. : Marque Modèle, Google TV, Android 14"
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Configuration du PC (si tu as essayé Écran sans fil ou la régie)
+      placeholder: "Ex. : Windows 11, carte graphique AMD / NVIDIA / Intel"
+    validations:
+      required: false
+  - type: checkboxes
+    id: fonctions
+    attributes:
+      label: Ce qui fonctionne chez toi
+      options:
+        - label: Écran sans fil - Deuxième écran
+        - label: Écran sans fil - Copie
+        - label: Écran sans fil - Haut-parleur
+        - label: Écran sans fil - Mode Rapide
+        - label: Écran sans fil - Mode Verrouillés
+        - label: Écran sans fil - Mode Film
+        - label: Écran sans fil - Télécommande (menu, lecture/pause, volume)
+        - label: Zappette (téléphone)
+        - label: Régie (navigateur)
+  - type: textarea
+    id: details
+    attributes:
+      label: Remarques ou soucis constatés
+      placeholder: "Ce qui a bloqué, retards observés, architecture 32/64 bits..."
+    validations:
+      required: false

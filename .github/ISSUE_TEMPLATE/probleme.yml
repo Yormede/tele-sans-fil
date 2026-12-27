@@ -1,0 +1,41 @@
+name: Problème
+description: Signaler un bogue dans Écran sans fil, Zappette ou la régie.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ne colle **aucune adresse IP**, **aucun nom de réseau Wi-Fi**, **aucun nom de machine** ni **chemin d'utilisateur**. Pour une faille de sécurité, utilise l'onglet Security de GitHub (rapport privé).
+  - type: dropdown
+    id: composant
+    attributes:
+      label: Partie concernée
+      options:
+        - Écran sans fil (PC Windows)
+        - Écran sans fil (appli télé)
+        - Zappette (téléphone)
+        - Zappette TV
+        - Régie
+    validations:
+      required: true
+  - type: input
+    id: materiel
+    attributes:
+      label: Matériel et versions
+      placeholder: "Ex. : Windows 11, GPU AMD/NVIDIA, télé modèle, Android 14"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Étapes pour reproduire et comportement observé
+      placeholder: "Ce que tu as fait, ce que tu attendais et ce qui s'est passé."
+    validations:
+      required: true
+  - type: textarea
+    id: journaux
+    attributes:
+      label: Extrait de journal ou erreur (anonymisé)
+      description: "Supprime toute adresse IP, nom de PC ou chemin personnel avant d'envoyer."
+    validations:
+      required: false
